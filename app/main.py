@@ -40,7 +40,7 @@ from difflib import SequenceMatcher
 from functools import cache, lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import yaml
@@ -1385,7 +1385,8 @@ def _db_bindings(tb: SimpleNamespace, bindings: dict, final: dict, initial: dict
 def _db_checks(scenario: Any, final: Any, initial: Any, semantic: Any) -> dict | None:
     """Per expected_state entry of scenario.json: talk-bench's verdict and the DB rows behind it.
     Items line up with expected_state's assertions, or with its (collection, entity) pairs."""
-    es = _as_dict(_as_dict(_as_dict(scenario).get("evaluation")).get("expected_state"))
+    ev = _as_dict(_as_dict(scenario).get("evaluation"))
+    es = _as_dict(ev.get("expected_state"))
     version = es.get("schema_version")
     tb = _tb_db() if es and version in (None, 2, 3, 4) else None
     if tb is None:
@@ -1393,7 +1394,7 @@ def _db_checks(scenario: Any, final: Any, initial: Any, semantic: Any) -> dict |
     final = final if isinstance(final, dict) else None
     initial = initial if isinstance(initial, dict) else None
     try:
-        return (_db_assertion_checks(tb, es, final, initial, semantic) if version
+        return (_db_assertion_checks(tb, es, final, initial, semantic, binary=ev.get("scoring") == "binary") if version
                 else _db_field_checks(tb, es, final))
     except Exception:
         return None
@@ -1415,8 +1416,13 @@ def _db_field_checks(tb: SimpleNamespace, es: dict, final: dict | None) -> dict:
 
 
 def _db_assertion_checks(tb: SimpleNamespace, es: dict, final: dict | None, initial: dict | None,
-                         semantic: Any) -> dict:
+                         semantic: Any, binary: bool = False) -> dict:
+    """binary (must-do checks, scorers/binary_outcome.py): each assertion is its own check, so schema 4
+    needs no bindings and a missing baseline fails only the assertions that name a change; a missing
+    final DB or a binding that does not resolve still fails them all."""
     version, assertions, bindings = es["schema_version"], es.get("assertions"), es.get("bindings")
+    if binary and version == 4 and bindings is None:
+        bindings = {}
     out: dict[str, Any] = {"format": "assertions", "unit": "assertions", "schema_version": version, "problem": None}
     if not isinstance(assertions, list):
         return {**out, "problem": "malformed", "met": 0, "total": 0, "score": 1.0 if version < 4 else 0.0, "items": []}
@@ -1426,7 +1432,7 @@ def _db_assertion_checks(tb: SimpleNamespace, es: dict, final: dict | None, init
         out["problem"] = "no_db"
     elif version == 4 and not isinstance(bindings, dict):
         out["problem"] = "malformed"
-    elif initial is None and (changes or version == 4 and bindings):
+    elif initial is None and (changes or version == 4 and bindings) and not binary:
         out["problem"] = "no_baseline"  # talk-bench cannot score it: 0
     cmp = tb.v4 if version == 4 else tb.v2
     values: dict = {}
@@ -1443,6 +1449,8 @@ def _db_assertion_checks(tb: SimpleNamespace, es: dict, final: dict | None, init
             item = {"met": False, "reason": "no_db"}
         elif a is tb.unresolved:
             item = {"met": False, "reason": "binding"}
+        elif binary and initial is None and isinstance(a, dict) and a.get("change"):
+            item = {"met": False, "reason": "no_baseline"}
         else:
             item = _db_assertion(tb, cmp, a, final, initial)
             sem = a.get("semantic_expected") if version == 3 and isinstance(a, dict) else None
@@ -1528,11 +1536,118 @@ def _crit_text(c: Any) -> str:
     return c if isinstance(c, str) else str(_as_dict(c).get("text", c))
 
 
-def _grading(scenario: Any, session: Any, action_checks: dict | None, config: Any) -> dict | None:
+# ---- binary must-do / must-say outcome (talk-bench scorers/binary_outcome.py, 2026-11-18) ----
+# Cedarway, Harborstone and Everfield tasks carry evaluation.scoring = "binary": the session passes iff
+# every check holds (DB assertions, no other changes, required / forbidden calls, must_say). There is
+# no judge and nothing to weigh, so the stored binary_checks are the verdicts; the viewer only adds
+# what a reader needs next to them (the cited policy sentences, the turns the evidence points at).
+
+@cache
+def _tb_split_policy() -> Callable[[str], list] | None:
+    """talk_bench_domains.policy_units.split_policy, loaded by file (it imports nothing of talk-bench)."""
+    for repo in _source_repos():
+        path = repo / "talk-bench" / "libs" / "talk_bench_domains" / "src" / "talk_bench_domains" / "policy_units.py"
+        if not path.is_file():
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("_tb_policy_units", path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module  # @dataclass looks its module up while the class is built
+            spec.loader.exec_module(module)
+            return module.split_policy
+        except Exception:
+            return None
+    return None
+
+
+@lru_cache(maxsize=16)
+def _policy_units(policy: str) -> dict[str, dict]:
+    split = _tb_split_policy()
+    if split is None or not policy:
+        return {}
+    return {u.hash: {"text": u.text, "section": u.section, "label": u.label, "line": u.line} for u in split(policy)}
+
+
+def _binary_refs(ev: dict) -> list[str]:
+    """Every policy hash a binary scenario's checks cite, in panel order."""
+    es = _as_dict(ev.get("expected_state"))
+    refs: list[Any] = []
+    for a in es.get("assertions") or []:
+        refs += _as_dict(a).get("policy_ref") or []
+    refs += es.get("integrity_policy_ref") or []
+    for key in ("expected_actions", "prohibited_actions", "must_say"):
+        for c in ev.get(key) or []:
+            refs += _as_dict(c).get("policy_ref") or []
+    return list(dict.fromkeys(r for r in refs if isinstance(r, str)))
+
+
+def _binary_policy(sc: dict) -> dict[str, dict]:
+    """{hash: sentence} for the policy sentences the checks cite, from the policy the run itself had
+    (scenario.json's policy). A hash the policy lacks is left out: the panel then shows the bare hash."""
+    refs = _binary_refs(_as_dict(sc.get("evaluation")))
+    units = _policy_units(str(sc.get("policy") or "")) if refs else {}
+    return {h: units[h] for h in refs if h in units}
+
+
+def _binary_stream(conversation: Any, tool_log: Any) -> dict[int, dict]:
+    """The stream talk-bench's binary checks cite by index (talk_bench_core.streams
+    merge_conversation_and_tools as run_loader builds it): every conversation.json turn and the
+    agent's own tool_log.json calls, by timestamp, a tool ahead of a turn on a tie, 1-based."""
+    items: list[tuple[float, int, dict]] = []
+    for j, c in enumerate(tool_log if isinstance(tool_log, list) else []):
+        if isinstance(c, dict) and (c.get("requestor") or "assistant") == "assistant" and isinstance(c.get("timestamp"), (int, float)):
+            items.append((c["timestamp"], 0, {"kind": "tool", "log": j, "tool": c.get("tool_name"), "timestamp": c["timestamp"]}))
+    for i, t in enumerate(conversation if isinstance(conversation, list) else []):
+        if isinstance(t, dict) and t.get("speaker") in ("agent", "user") and isinstance(t.get("timestamp"), (int, float)):
+            items.append((t["timestamp"], 1, {"kind": t["speaker"], "conv": i, "text": str(t.get("text") or ""),
+                                              "timestamp": t["timestamp"]}))
+    items.sort(key=lambda x: (x[0], x[1]))  # stable: same-kind ties keep log / conversation order
+    return {n: x[2] for n, x in enumerate(items, 1)}
+
+
+def _binary_grading(sc: dict, tc: dict, conversation: Any = None, tool_log: Any = None) -> dict:
+    ev = _as_dict(sc.get("evaluation"))
+    checks = [_as_dict(c) for c in tc.get("binary_checks") or []]
+    say = {str(_as_dict(c).get("id")): _as_dict(c) for c in ev.get("must_say") or []}
+    actions = {str(_as_dict(a).get("check_id")): _as_dict(a) for a in (ev.get("expected_actions") or []) + (ev.get("prohibited_actions") or [])}
+
+    def subject(c: dict) -> str:
+        kind = c.get("kind")
+        if kind == "state":
+            return str(_as_dict(c.get("evidence")).get("collection") or "")
+        if kind in ("action", "forbidden_action"):
+            return str(actions.get(str(c.get("id")), {}).get("name") or "")
+        if kind == "say":
+            return " + ".join(dict.fromkeys(str(_as_dict(v).get("kind")) for v in say.get(str(c.get("id")), {}).get("values") or []))
+        return ""
+
+    items = [{"channel": c.get("group"), "kind": c.get("kind"), "id": c.get("id"), "template": c.get("template"),
+              "subject": subject(c), "label": " ".join(filter(None, [str(c.get("id") or ""), subject(c)])),
+              "met": c.get("passed"), "detail": c.get("detail"), "critical": True, "weight": None} for c in checks]
+    out: dict[str, Any] = {
+        "model": "binary", "stored_model": tc.get("reward_model"), "items": items, "known": bool(checks),
+        "passed": tc.get("passed"), "reward": tc.get("reward"),
+        "must_do_passed": tc.get("must_do_passed"), "must_say_passed": tc.get("must_say_passed"),
+        "prohibited": bool(tc.get("prohibited_violated")),
+    }
+    if conversation is not None or tool_log is not None:
+        stream = _binary_stream(conversation, tool_log)
+        cited = {i for c in checks for k, v in _as_dict(c.get("evidence")).items()
+                 if k in ("turns", "assent", "after", "before") for i in (v if isinstance(v, list) else [v])
+                 if isinstance(i, int)}
+        out["stream"] = {i: stream[i] for i in sorted(cited) if i in stream}
+    return out
+
+
+def _grading(scenario: Any, session: Any, action_checks: dict | None, config: Any,
+             conversation: Any = None, tool_log: Any = None) -> dict | None:
     """Every scored criterion of one scenario with its verdict and, under the gated model, whether
-    it is a critical (gate) item or its weight in the pool, plus the resulting gate / pool / pass."""
+    it is a critical (gate) item or its weight in the pool, plus the resulting gate / pool / pass.
+    A binary-scored scenario (must do / must say) lists its checks instead, see _binary_grading."""
     sc, tc = _as_dict(scenario), _as_dict(_as_dict(session).get("task_completion"))
     ev, config = _as_dict(sc.get("evaluation")), _as_dict(config)
+    if tc and (tc.get("reward_model") == "binary" or ev.get("scoring") == "binary"):
+        return _binary_grading(sc, tc, conversation, tool_log)
     if not tc or not ev.get("reward_basis") or tc.get("source") == "authoritative":
         return None
     basis = {str(b).lower() for b in ev["reward_basis"]}
@@ -1644,7 +1759,8 @@ def _run_losses(run_dir_s: str, _stamp: tuple) -> dict[str, Any]:
             return None
         g["id"] = sdir.name
         g["stored_passed"] = _as_dict(session.get("task_completion")).get("passed")
-        g["lost"] = [{k: it.get(k) for k in ("channel", "label", "critical", "weight", "tier")}
+        g["lost"] = [{k: it.get(k) for k in ("channel", "label", "critical", "weight", "tier", "kind", "template", "subject", "detail")
+                      if k in it}
                      for it in g.pop("items") if it["met"] is False]
         return g
 
@@ -1690,7 +1806,8 @@ def api_scenario(path: str = Query(...)):
         "conversation": conversation,
         "tool_log": tool_log,
         "action_checks": action_checks,
-        "grading": _grading(scenario, session_result, action_checks, config),
+        "grading": _grading(scenario, session_result, action_checks, config, conversation, tool_log),
+        "policy_units": _binary_policy(_as_dict(scenario)),
         "db_checks": _db_checks(scenario, final_db, _load_json(sdir / "db_state_initial.json"),
                                 _as_dict(_as_dict(session_result).get("task_completion")).get("db_semantic_checks")),
         "transcript": transcript,
@@ -2705,6 +2822,7 @@ def _task_texts(scenario: Any, session: dict | None) -> list[str]:
         texts += [crit(c) for c in ev.get(key) or []]
         texts += [c.get("justification") for c in tc.get(checks) or [] if isinstance(c, dict)]
     texts += [crit(c) for c in ev.get("prohibited_communicate") or []]
+    texts += [u["text"] for u in _binary_policy(sc).values()]  # binary checks: the policy sentences they cite
     return list(dict.fromkeys(t for t in texts if isinstance(t, str) and t.strip()))
 
 
@@ -3138,6 +3256,86 @@ def api_parse_config(body: ConfigTextBody):
     except HTTPException:
         project = None  # no checkout at all: the page already says tests cannot start
     return {"agent": agent, "extra_blocks": extra, "project": project}
+
+
+# ---- Azure deployments for the cascaded agent's LLM (voice_agent.cascaded.CascadedAgent) ----
+# The picker lists the chat deployments of the Azure OpenAI resource the checkout's .env points at, each
+# tried once the way CascadedAgent calls it (user_simulator's LiteLLM provider, complete_with_tools with
+# one tool), run in that checkout's venv so the credentials and litellm version are the test's own.
+# Deployments that reject function tools on /chat/completions (gpt-6*: "use /v1/responses") are tried
+# again through litellm's Responses bridge, azure/responses/<deployment>.
+_AZURE_PROBE = """\
+import asyncio, json, os, re, sys, urllib.request
+from dotenv import load_dotenv
+load_dotenv(".env")
+from user_simulator.providers.registry import create_llm_provider
+base, key = (os.environ.get("AZURE_API_BASE") or "").rstrip("/"), os.environ.get("AZURE_API_KEY") or os.environ.get("AZURE_OPENAI_API_KEY")
+if not base or not key:
+    print(json.dumps({"error": "AZURE_API_BASE / AZURE_API_KEY are not set in the checkout's .env"})); sys.exit()
+req = urllib.request.Request(base + "/openai/deployments?api-version=2022-12-01", headers={"api-key": key})
+try:
+    deps = json.load(urllib.request.urlopen(req, timeout=20)).get("data") or []
+except Exception as e:
+    print(json.dumps({"error": f"listing the deployments failed: {e}"})); sys.exit()
+NOT_CHAT = re.compile(r"embedding|realtime|image|dall-e|tts|whisper|transcribe|audio|sora", re.I)
+TOOLS = [{"type": "function", "function": {"name": "ping", "description": "unused", "parameters": {"type": "object", "properties": {}}}}]
+async def call(model):
+    p = create_llm_provider(model)
+    await asyncio.wait_for(p.complete_with_tools(model=model, system="Reply with OK.",
+                                                 messages=[{"role": "user", "content": "hi"}], tools=TOOLS), 60)
+async def probe(d):
+    row = {"deployment": d["id"], "model": d.get("model") or d["id"], "llm_model": None, "error": None}
+    if d.get("status") not in (None, "succeeded"):
+        return {**row, "error": f"deployment status: {d.get('status')}"}
+    for model in (f"azure/{d['id']}", f"azure/responses/{d['id']}"):
+        try:
+            await call(model)
+            return {**row, "llm_model": model, "error": None}
+        except Exception as e:
+            row["error"] = row["error"] or re.sub(r"\\s+", " ", str(e))[:300]
+    return row
+async def main():
+    chat = [d for d in deps if not NOT_CHAT.search(f"{d.get('id')} {d.get('model')}")]
+    rows = await asyncio.gather(*map(probe, chat))
+    skipped = sorted(d["id"] for d in deps if d not in chat)
+    print(json.dumps({"resource": re.sub(r"^https?://", "", base), "models": sorted(rows, key=lambda r: r["deployment"]),
+                      "skipped": skipped}))
+asyncio.run(main())
+"""
+_AZURE_MODELS: dict[str, dict[str, Any]] = {}  # checkout root -> last probe result
+_AZURE_MODELS_LOCK = threading.Lock()
+_AZURE_MODELS_TTL_S = 1800
+
+
+@app.get("/api/test/azure_models")
+def api_test_azure_models(refresh: bool = Query(False)):
+    """Chat deployments on the checkout's Azure OpenAI resource, each with the llm_model string that
+    works for CascadedAgent (azure/<d> or azure/responses/<d>), or the error it gave. Cached 30 min."""
+    root = _test_project_root("voice_agent.cascaded")
+    with _AZURE_MODELS_LOCK:  # one probe at a time; a second caller gets its result
+        hit = _AZURE_MODELS.get(str(root))
+        if hit and not refresh and time.time() - hit["checked_at"] < _AZURE_MODELS_TTL_S:
+            return hit
+        uv, python = _uv_bin(), root / ".venv" / "bin" / "python"
+        launcher = [uv, "run", "python"] if uv else [str(python)] if python.is_file() else None
+        if launcher is None:
+            raise HTTPException(status_code=500, detail=f"neither uv nor {python} was found")
+        try:
+            proc = subprocess.run([*launcher, "-c", _AZURE_PROBE], cwd=root, capture_output=True,
+                                  text=True, timeout=150, env=_child_env())
+        except subprocess.TimeoutExpired:
+            raise HTTPException(status_code=504, detail="checking the Azure deployments took over 150 s")
+        out = (proc.stdout or "").strip().splitlines()
+        try:
+            result = json.loads(out[-1])
+        except (IndexError, ValueError):
+            tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-8:])
+            raise HTTPException(status_code=500, detail=tail or f"the Azure probe exited with {proc.returncode}")
+        if result.get("error"):
+            raise HTTPException(status_code=400, detail=result["error"])
+        result.update(checked_at=time.time(), project=root.name)
+        _AZURE_MODELS[str(root)] = result
+        return result
 
 
 # ---- jobs ----

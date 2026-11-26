@@ -489,6 +489,23 @@
   .tp-tag.gate { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn); font-weight: 600; }
   .tp-tag.lostgate { border-color: var(--fail-border); background: var(--fail-bg); color: var(--fail); font-weight: 600; }
   .tp-row > .tp-tag { align-self: center; }
+  /* binary must do / must say: the check id tag, its conditions, the turns it was judged on, the policy it cites */
+  .tp-row > .tp-tag.id { font-family: var(--mono); }
+  .tp-cond { margin: 2px 0 0 20px; font-size: 11.5px; color: var(--muted); }
+  .tp-cond > span { display: block; }
+  .tp-cond .mono { color: var(--fg-soft); }
+  .tp-quote { display: flex; gap: 6px; align-items: baseline; margin: 4px 0 0 20px; font-size: 12px; }
+  .tp-quote > q { min-width: 0; color: var(--fg-soft); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .tp-quote > q:hover { -webkit-line-clamp: unset; }
+  .tp-quote .tp-call { flex: none; }
+  .tp-quote.tp-win { flex-wrap: wrap; gap: 4px; }
+  .tp-policy { margin: 4px 0 0 20px; font-size: 12px; }
+  .tp-policy > summary { display: inline; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+  .tp-policy > summary::before { content: '§ '; }
+  .tp-policy > summary:hover { color: var(--fg); }
+  .tp-policy ol { margin: 4px 0 0; padding: 0 0 0 10px; list-style: none; border-left: 2px solid var(--border); }
+  .tp-policy li { margin: 0 0 4px; color: var(--fg-soft); }
+  .tp-policy .tp-sec { display: block; font-size: 11px; color: var(--muted); }
   .tp-item.lost { box-shadow: inset 3px 0 0 var(--fail); padding-left: 6px; }
   .tp-item.flash { animation: call-flash 1.6s var(--ease-out); }
   .tp-body.only-lost .tp-group .tp-list > .tp-item:not(.lost), .tp-body.only-lost .tp-group.clean, .tp-body.only-lost .tp-group .tp-legend, .tp-body.only-lost .tp-group .tp-k { display: none; }
@@ -836,6 +853,8 @@
   @keyframes saved-flash  { from { border-color: var(--pass-border); background-color: var(--pass-bg); } }  /* colour only: one field, once, on a user save */
   @keyframes call-flash   { from, 40% { border-color: var(--faint); background-color: var(--surface-3); } }  /* colour only: the transcript call picked in the grading panel */
   .tool-call.flash { animation: call-flash 1.6s var(--ease-out); }
+  @keyframes turn-flash   { from, 40% { box-shadow: 0 0 0 2px var(--faint); } }  /* the transcript turn a must-say check cites */
+  .turn.flash .bubble { animation: turn-flash 1.6s var(--ease-out); }
 
   /* route changes (route / setView): the old page dims while the next one loads, the skeleton only shows after 180 ms,
      and each route plays one entrance; in-place updates and polling never add .view-enter */
@@ -1752,6 +1771,14 @@ function criteriaTotals(sc) {
    count that does not reproduce the stored score keeps the plain score instead. */
 function rewardBreakdown(sess, enforceIntegrity, totals) {
   const tc = sess?.task_completion || {};
+  if (tc.reward_model === 'binary') {  // must do / must say: checks held / checks
+    const out = {};
+    for (const [k, group] of [['DO', 'must_do'], ['SAY', 'must_say']]) {
+      const cs = (tc.binary_checks || []).filter(c => c.group === group);
+      if (cs.length) out[k] = [cs.filter(c => c.passed).length, cs.length];
+    }
+    return Object.keys(out).length ? out : null;
+  }
   const checks = { COMMUNICATE: tc.communicate_checks, NL_ASSERTION: tc.nl_assertion_checks };
   const out = {};
   for (const [k, f] of REWARD_FACTORS) {
@@ -1827,6 +1854,10 @@ const LOSS_CH = { action: 'Action', db: 'DB state', integrity: 'State integrity'
 // one line under a scenario's score: what it missed (gate items in bold), and the gated pool
 function lostLineHTML(l) {
   if (!l) return '';
+  if (l.model === 'binary') {
+    const parts = l.lost.map(x => `<span title="${esc(`${BIN_KIND[x.kind] || x.kind}${x.detail ? `: ${x.detail}` : ''}`)}">✗ ${esc(x.kind === 'state_integrity' ? 'no other changes' : x.label)}</span>`);
+    return parts.length ? `<div class="lostline">${parts.join(' · ')}</div>` : '';
+  }
   const gated = l.model === 'gated';
   const named = l.lost.filter(x => x.channel === 'action' || x.channel === 'db' || x.channel === 'integrity');
   const counts = ['communicate', 'nl'].map(ch => [ch, l.lost.filter(x => x.channel === ch).length]).filter(([, n]) => n);
@@ -1852,6 +1883,16 @@ function pickLoss(row) {
 function lossCardHTML(scens) {
   const byKey = new Map();
   for (const s of scens) for (const x of s.lost) {
+    if (s.model === 'binary') {
+      // check ids are per task; the obligation template (CW-S01, HS-D03, …) is what tasks share
+      const key = `bin:${x.template || `${x.kind}:${x.subject || ''}`}`;
+      const r = byKey.get(key) || byKey.set(key, { key, label: x.template || (x.kind === 'state_integrity' ? 'no other changes' : x.subject || x.kind),
+        channel: 'binary', kind: x.kind, group: x.channel, subjects: new Set(), ids: [], items: 0 }).get(key);
+      r.items++;
+      if (x.subject && x.template) r.subjects.add(x.subject);
+      if (r.ids.at(-1) !== s.id) r.ids.push(s.id);
+      continue;
+    }
     const named = x.channel === 'action' || x.channel === 'db' || x.channel === 'integrity';
     const key = named ? `${x.channel}:${x.label}` : x.channel;
     const label = x.channel === 'action' ? x.label : named ? LOSS_CH[x.channel] : `${LOSS_CH[x.channel]} criteria`;
@@ -1869,12 +1910,20 @@ function lossCardHTML(scens) {
   const poolOnly = failed.filter(s => s.gate_passed && s.pool_score < s.threshold).length;
   const both = failed.filter(s => !s.gate_passed && s.pool_score < s.threshold).length;
   const max = Math.max(...rows.map(r => r.ids.length));
-  const kind = r => r.critical === true ? '<span class="tp-tag lostgate" title="Critical: one miss fails the scenario">gate</span>'
+  const binary = scens.filter(s => s.model === 'binary');
+  const binFailed = binary.filter(s => !s.passed);
+  const kind = r => r.channel === 'binary' ? `<span class="tp-tag lostgate" title="Binary outcome: one failed check fails the session">${esc(r.group === 'must_say' ? 'must say' : 'must do')} · ${esc(BIN_KIND[r.kind] || r.kind)}</span>`
+    : r.critical === true ? '<span class="tp-tag lostgate" title="Critical: one miss fails the scenario">gate</span>'
     : r.critical === false ? `<span class="tp-tag" title="Weighted pool">pool ${[...r.weights].join(', ')}</span>`
     : '<span class="tp-tag" title="Multiplicative factor">factor</span>';
   const MAX_IDS = 8;
   return `<div class="card table-card">
-    <div class="card-head"><h3>Where points were lost</h3></div>
+    <div class="card-head"><h3>${binary.length === scens.length ? 'Which checks failed' : 'Where points were lost'}</h3></div>
+    ${binary.length ? `<div class="loss-sum">
+      <span>Binary outcome (must do / must say): <b>${binary.length - binFailed.length}/${binary.length}</b> pass</span>
+      ${binFailed.length ? `<span>failed on must do only <b>${binFailed.filter(s => !s.must_do_passed && s.must_say_passed).length}</b> · must say only <b>${
+        binFailed.filter(s => s.must_do_passed && !s.must_say_passed).length}</b> · both <b>${binFailed.filter(s => !s.must_do_passed && !s.must_say_passed).length}</b></span>` : ''}
+    </div>` : ''}
     ${gated.length ? `<div class="loss-sum">
       <span>Gated reward${rescored.length ? ' <span title="These results were stored with the multiplicative model; the viewer re-scores them with talk-bench\'s gated formula and the domain\'s tool kinds">(re-scored)</span>' : ''}: <b>${gated.length - failed.length}/${gated.length}</b> pass${
         rescored.length ? ` · stored: <b>${rescored.filter(s => s.stored_passed).length}/${rescored.length}</b>` : ''}</span>
@@ -1883,7 +1932,8 @@ function lossCardHTML(scens) {
     <div class="table-wrap"><table class="loss-table">
       <thead><tr><th>Missed criterion</th><th>Counts as</th><th>Scenarios</th><th>Where (click a row to filter the table below)</th></tr></thead>
       <tbody>${rows.map((r, i) => `<tr class="rowlink" data-k="${esc(r.key)}" data-i="${i}" tabindex="0"${i >= LOSS_ROWS ? ' hidden' : ''}>
-        <td class="${r.channel === 'action' ? 'mono' : ''}">${esc(r.label)}${r.channel === 'communicate' || r.channel === 'nl' ? ` <span class="muted">(${r.items} missed)</span>` : ''}</td>
+        <td class="${r.channel === 'action' ? 'mono' : ''}">${r.channel === 'binary' ? `<span class="mono">${esc(r.label)}</span>${r.subjects.size ? ` <span class="muted">${esc([...r.subjects].join(', '))}</span>` : ''}`
+          : esc(r.label)}${r.channel === 'communicate' || r.channel === 'nl' ? ` <span class="muted">(${r.items} missed)</span>` : ''}</td>
         <td>${kind(r)}</td>
         <td class="nowrap"><span class="loss-bar" style="width:${Math.round(48 * r.ids.length / max)}px"></span>${r.ids.length}</td>
         <td><div class="ids">${r.ids.slice(0, MAX_IDS).map(id => `<a class="mono" href="${scenHref(CUR_RUN.path, id)}">${esc(id)}</a>`).join('')}${
@@ -2785,6 +2835,8 @@ function renderScores(summary, sess, scenario) {
     factor('Communicate', 'COMMUNICATE', tc.communicate_score),
     factor('NL assertions', 'NL_ASSERTION', tc.nl_assertions_score),
     factor('DB state', 'DB', tc.db_state_score),
+    factor('Must do', 'DO', null),
+    factor('Must say', 'SAY', null),
     score('State integrity', tc.state_integrity_score),
     score('Tool recall', tools.recall),
     score('Tool precision', tools.precision),
@@ -2983,6 +3035,7 @@ function dbWhy(a, c, binds) {
     }
     case 'malformed': return 'malformed assertion: never met';
     case 'no_db': return 'no final DB snapshot';
+    case 'no_baseline': return 'no db_state_initial.json: what the call created or updated is unknown';
   }
   return c.met ? '' : 'not met';
 }
@@ -3045,6 +3098,10 @@ function dbBindingsHTML(bindings) {
     <ul class="tp-list tp-binds">${bindings.map(item).join('')}</ul><div class="tp-k">Assertions</div>`;
 }
 
+const BIN_DB_PROBLEMS = {
+  binding: 'A binding did not resolve (see below), so talk-bench fails every end-state check, whatever the rows say.',
+  no_db: 'run_meta.json has no final DB snapshot (db_state): every end-state check fails.',
+};
 const DB_PROBLEMS = {
   binding: 'A binding did not resolve (see below), so talk-bench scores the whole DB state 0, whatever the assertions say.',
   no_baseline: "No db_state_initial.json: talk-bench can't tell what the call created or updated and scores the whole DB state 0.",
@@ -3057,15 +3114,23 @@ const DB_PROBLEMS = {
 function initCallLinks() {
   const panel = document.getElementById('taskPanel');
   const rowOf = i => document.querySelector(`#transcript .tool-call[data-log="${i}"]`);
-  panel?.querySelectorAll('.tp-call').forEach(b => {
+  panel?.querySelectorAll('.tp-call:not(.tp-turn)').forEach(b => {
     const row = rowOf(b.dataset.log);
     const ts = row?.querySelector('.ts')?.textContent.trim();
     if (ts) b.textContent += ` · ${ts}`;
     if (!row) { b.disabled = true; b.title = 'This call is not in the transcript'; }
   });
+  // must-say evidence: a turn of the transcript (its bubble's data-i)
+  const turnOf = i => document.querySelector(`#transcript .bubble[data-i="${i}"]`)?.closest('.turn');
+  panel?.querySelectorAll('.tp-turn').forEach(b => {
+    const turn = turnOf(b.dataset.turn);
+    const ts = turn?.querySelector('.who .ts')?.textContent.trim();
+    if (ts) b.textContent += ` · ${ts}`;
+    if (!turn) { b.disabled = true; b.title = 'This turn is not in the transcript'; }
+  });
   panel?.addEventListener('click', e => {
     const b = e.target.closest('.tp-call');
-    const row = b && rowOf(b.dataset.log);
+    const row = b && (b.dataset.turn != null ? turnOf(b.dataset.turn) : rowOf(b.dataset.log));
     if (!row) return;
     const toggle = panel.querySelector('.tp-toggle');
     if (toggle && getComputedStyle(toggle).display !== 'none' && !panel.classList.contains('collapsed')) toggle.click();
@@ -3083,6 +3148,7 @@ function initCallLinks() {
 const fmtW = v => Number.isInteger(v) ? String(v) : (+v).toFixed(1);
 function gradingSummaryHTML(g, tc, factors, basisList, LABELS) {
   if (!g) return basisList.length ? `<div class="tp-limits">Counts toward reward: ${basisList.map(b => LABELS[b] || esc(b)).join(' × ')}</div>` : '';
+  if (g.model === 'binary') return binarySummaryHTML(g, tc);
   const thr = g.threshold ?? 0.8;
   const prohibited = g.prohibited ? '<div class="tp-problem">A prohibited action or disclosure ended scoring: reward 0, whatever the criteria below say.</div>' : '';
   if (g.model !== 'gated') {
@@ -3110,6 +3176,22 @@ function gradingSummaryHTML(g, tc, factors, basisList, LABELS) {
   return `<div class="tp-model"><b>Gated reward</b>: pass = gate holds and pool ≥ ${fmtScore(thr)}.${note}</div>
     <div class="tp-sum">${gateTile}${poolTile}</div>${prohibited}
     ${g.known ? '' : '<div class="tp-problem">Some action verdicts are unknown (no talk-bench checkout to match tool_log.json): the gate and pool above are incomplete.</div>'}`;
+}
+
+// binary outcome: two tiles, must do and must say; one failed check fails the session
+function binarySummaryHTML(g, tc) {
+  const checks = tc?.binary_checks || [];
+  const tile = (group, title, ok, hint) => {
+    const cs = checks.filter(c => c.group === group), bad = cs.filter(c => !c.passed).length;
+    return `<div class="tp-tile ${cs.length ? (ok ? 'ok' : 'bad') : ''}" title="${esc(hint)}">
+      <div class="t">${title}</div>
+      <div class="n">${!cs.length ? '—' : ok ? '✓ held' : `✗ ${bad} failed`}</div>
+      <div class="d">${cs.length ? `${cs.length - bad}/${cs.length} checks held` : 'no checks'}</div></div>`;
+  };
+  return `<div class="tp-model"><b>Binary outcome</b>: pass = every must-do and must-say check holds. No judge, no weights, no threshold.</div>
+    <div class="tp-sum">${tile('must_do', 'Must do', g.must_do_passed, 'End-state DB assertions, no other DB changes, required calls that leave no DB trace, and no forbidden call')}${
+      tile('must_say', 'Must say', g.must_say_passed, 'Values the agent must state inside a window bounded by tool calls, some followed by the caller agreeing')}</div>
+    ${g.known ? '' : '<div class="tp-problem">This result has no per-check verdicts (binary_checks): the marks below are the viewer\'s own re-checks.</div>'}`;
 }
 
 /* After the panel is on screen: gate / pool tags on each graded item (gated model), every missed
@@ -3147,7 +3229,9 @@ function initGrading(g, factors) {
   }
 
   // every missed criterion, in groups that count toward the reward
-  const LABEL = { ACTION: 'Action', COMMUNICATE: 'Communicate', NL_ASSERTION: 'NL', DB: 'DB', MUSTNOT: 'Must not' };
+  const LABEL = { ACTION: 'Action', COMMUNICATE: 'Communicate', NL_ASSERTION: 'NL', DB: 'DB', MUSTNOT: 'Must not',
+                  DO_STATE: 'Do', DO_CALL: 'Do', DO_FORBID: 'Must not', SAY: 'Say' };
+  const binary = g?.model === 'binary';
   const lost = [];
   // a channel whose stored score is full lost nothing, even where the viewer's own re-check disagrees
   const dbMet = gated ? g.items.find(x => x.channel === 'db')?.met : undefined;
@@ -3165,6 +3249,7 @@ function initGrading(g, factors) {
         : textOf(li.querySelector('.tr')) || textOf(li.querySelector('.tp-row'));
       const why = li.querySelector('.tp-verdict.bad')?.textContent.trim() || '';
       let imp = impact.get(li);
+      if (!imp && binary) imp = [2, 'fails', 'Binary outcome: one failed check fails the session'];
       if (!imp) imp = key === 'MUSTNOT' ? [3, 'reward 0', 'A prohibited action or disclosure zeroes the reward']
         : gated && key === 'DB' ? [2, 'gate · fails', 'Critical: every DB assertion must hold']
         : factors?.[key] != null ? [1, `${LABEL[key]} ${fmtFactor(factors[key])}`, 'This factor multiplies into the reward'] : [0, '', ''];
@@ -3180,11 +3265,11 @@ function initGrading(g, factors) {
   }
   // the narrow-screen bar says how much was lost before it is opened
   panel.querySelector('.tp-toggle > span')?.insertAdjacentHTML('afterend',
-    `<span class="tp-tag${lost.some(x => x.imp[0] >= 2) ? ' lostgate' : ''}" style="margin-left:0">${lost.length} lost</span>`);
+    `<span class="tp-tag${lost.some(x => x.imp[0] >= 2) ? ' lostgate' : ''}" style="margin-left:0">${lost.length} ${binary ? 'failed' : 'lost'}</span>`);
   let only = false;
   try { only = localStorage.getItem(TP_ONLY_LOST_KEY) === '1'; } catch (e) { /* private mode */ }
   host.innerHTML = `<div class="tp-lost">
-    <div class="tp-lost-h">Points lost (${lost.length})<label title="Hide the criteria that were met"><input type="checkbox" id="tpOnlyLost"${only ? ' checked' : ''}> only show these</label></div>
+    <div class="tp-lost-h">${binary ? 'Failed checks' : 'Points lost'} (${lost.length})<label title="Hide the criteria that were met"><input type="checkbox" id="tpOnlyLost"${only ? ' checked' : ''}> only show these</label></div>
     <ol>${lost.map((x, i) => `<li><span class="ch">${LABEL[x.key] || ''}</span><button type="button" data-i="${i}" title="${esc([x.name, x.why].filter(Boolean).join('\n'))}">${esc(x.name || '(criterion)')}</button>${
       x.imp[1] ? `<span class="tp-tag${x.imp[0] >= 2 ? ' lostgate' : ''}" title="${esc(x.imp[2])}">${esc(x.imp[1])}</span>` : ''}</li>`).join('')}</ol></div>`;
   body.classList.toggle('only-lost', only);
@@ -3203,6 +3288,147 @@ function initGrading(g, factors) {
     void li.offsetWidth;
     li.classList.add('flash');
   });
+}
+
+/* ---------- binary must do / must say (evaluation.scoring = "binary", talk-bench scorers/binary_outcome.py) ----------
+   The session passes iff every check holds; tc.binary_checks holds talk-bench's verdict per check (id, group,
+   kind, passed, detail, policy_ref, evidence). Each item keeps the viewer's own detail (db_checks rows,
+   action_checks comparisons) under talk-bench's mark, plus the check id, the policy sentences it cites
+   (/api/scenario policy_units, from the run's own policy) and, for must say, the turns its evidence cites
+   (grading.stream: talk-bench's stream index -> conversation turn or tool_log call). */
+const SAY_KIND = { date: 'date', money: 'amount', phone: 'phone', digits: 'digits', number: 'number', text: 'phrase' };
+const BIN_KIND = { state: 'end state', state_integrity: 'no other changes', action: 'required call', forbidden_action: 'forbidden call', say: 'must say' };
+
+function binPolicyHTML(refs, units) {
+  if (!refs?.length) return '';
+  return `<details class="tp-policy"><summary>policy · ${refs.length} sentence${refs.length === 1 ? '' : 's'}</summary><ol>${refs.map(h => {
+    const u = units?.[h];
+    return u ? `<li title="${esc(`${u.label} · line ${u.line} · #${h}`)}">${u.section ? `<span class="tp-sec">${esc(u.section)}</span>` : ''}<span class="tr">${esc(u.text)}</span></li>`
+      : `<li class="tp-loose" title="The run's policy has no sentence with this hash">#${esc(h)}</li>`;
+  }).join('')}</ol></details>`;
+}
+
+// talk-bench's mark, the check id, and its failure detail on an item the viewer built (one with a div.tp-row)
+function binWrap(html, chk, id, template, refs, units) {
+  const markRe = /<span class="tp-mark [a-z]+"(?: title="[^"]*")?>[^<]*<\/span>/;
+  if (chk) html = html.replace(markRe, tpMark(chk.passed ? 'ok' : 'bad', chk.detail || (chk.passed ? 'holds' : 'fails')));
+  const tag = `<span class="tp-tag id" title="${esc(`check ${id}${template ? ` · obligation template ${template}` : ''}`)}">${esc(id)}</span>`;
+  const verdict = chk && !chk.passed && chk.detail ? `<div class="tp-verdict bad">${esc(chk.detail)}</div>` : '';
+  const at = html.indexOf('</div>', html.indexOf('class="tp-row"'));
+  html = html.slice(0, at) + tag + '</div>' + verdict + html.slice(at + 6);
+  return html.replace(/<\/li>\s*$/, `${binPolicyHTML(refs, units)}</li>`);
+}
+
+// an item of its own: mark, name, more lines
+function binItem(chk, id, template, refs, units, name, body = '') {
+  const st = !chk ? null : chk.passed ? 'ok' : 'bad';
+  return binWrap(`<li class="tp-item"><div class="tp-row">${tpMark(st || 'unk', chk ? chk.detail : 'not scored')}<span>${name}</span></div>${body}</li>`,
+    chk, id, template, refs, units);
+}
+
+// a must-say window bound: the first successful call of a tool (with these arguments)
+const anchorHTML = a => `the first ${a.any_outcome ? '' : 'successful '}<span class="mono">${esc(a.tool)}${
+  Object.keys(a.arguments || {}).length ? `(${esc(Object.entries(a.arguments).map(([k, v]) => `${k}=${tpVal(v)}`).join(', '))})` : ''}</span> call`;
+const tpLogBtn = (log, label, title) => `<button class="tp-call" type="button" data-log="${log}" title="${esc(title)}">${esc(label)}</button>`;
+
+// the transcript bubble (data-i) of a stream turn: conversation.json's index, or with records.json's
+// transcript the same speaker's message logged closest in time
+function streamTurnI(d, st) {
+  if (!d.transcript) return st.conv;
+  let n = 0, best = null, gap = Infinity;
+  for (const x of d.transcript) {
+    if (x.kind !== 'turn') continue;
+    const i = n++;
+    if (x.speaker === st.kind && x.timestamp != null && Math.abs(x.timestamp - st.timestamp) < gap) [best, gap] = [i, Math.abs(x.timestamp - st.timestamp)];
+  }
+  return best;
+}
+
+function sayItem(s, chk, d, units) {
+  const ev = chk?.evidence || {}, stream = d.grading?.stream || {};
+  const vals = (s.values || []).map(v => `<span class="mono" title="${esc(`${SAY_KIND[v.kind] || v.kind}${v.aliases?.length ? ` · also accepted: ${v.aliases.join(' / ')}` : ''}`)}">${esc(v.value)}</span>`).join(', ');
+  const kinds = [...new Set((s.values || []).map(v => SAY_KIND[v.kind] || v.kind))].join(' + ');
+  const cond = [
+    s.after && `after ${anchorHTML(s.after)}`,
+    s.before && `before ${anchorHTML(s.before)}`,
+    s.same_turn && (s.values || []).length > 1 && 'all in one agent turn',
+    s.caller_assent && 'then the caller agrees, or restates it, before that call',
+  ].filter(Boolean);
+  const quote = (idx, who) => {
+    const st = stream[idx];
+    if (!st || st.kind === 'tool') return '';
+    const i = streamTurnI(d, st);
+    return `<div class="tp-quote">${i == null ? `<span class="tp-extra">${who}</span>` : `<button class="tp-call tp-turn" type="button" data-turn="${i}" title="Show this turn in the transcript">${who}</button>`}<q>${esc(st.text)}</q></div>`;
+  };
+  const win = ['after', 'before'].map(k => {
+    const st = stream[ev[k]];
+    return st?.kind === 'tool' ? tpLogBtn(st.log, `${k}: ${st.tool}`, `The call that ${k === 'after' ? 'opens' : 'closes'} the window — show it in the transcript`) : '';
+  }).filter(Boolean);
+  const said = (ev.turns || []).slice(0, 1).map(t => quote(t, 'said')).join('');
+  const body = `${cond.length ? `<div class="tp-cond">${cond.map(c => `<span>${c}</span>`).join('')}</div>` : ''}
+    ${win.length ? `<div class="tp-quote tp-win">${win.join('')}</div>` : ''}${said}${ev.assent != null ? quote(ev.assent, 'caller') : ''}`;
+  return binItem(chk, s.id, s.template, s.policy_ref, units, `<span class="tp-name">say ${vals}</span> <span class="tp-extra">${esc(kinds)}</span>`, body);
+}
+
+function integrityItem(es, chk, units) {
+  const v = chk?.evidence?.violations || [];
+  const changes = v.map(x => tpCmpRow({ ok: false }, x.collection === '__logical_bindings__' ? 'binding' : x.collection,
+    `${esc(INTEGRITY_ENTITY_LABELS[x.entity_id] || x.entity_id || '')} · ${esc(x.change_type || '')}${x.changed_paths?.length ? `: ${x.changed_paths.map(esc).join(', ')}` : ''}`));
+  const ign = es?.integrity_ignored_collections || [], pats = es?.ignored_field_patterns || [];
+  const scope = [ign.length && `ignores ${ign.map(esc).join(', ')}`,
+    pats.length && `<span title="${esc(pats.join('\n'))}">free-text fields (${pats.length} patterns)</span>`].filter(Boolean).join(' · ');
+  return binItem(chk, 'no-other-changes', null, es?.integrity_policy_ref, units,
+    `<span class="tp-name">no other changes</span> <span class="tp-extra">the DB changes nothing the checks above don't name</span>`,
+    `${scope ? `<div class="tp-cond"><span class="tp-loose">${scope}</span></div>` : ''}${changes.length ? `<div class="tp-cmp">${changes.join('')}</div>` : ''}`);
+}
+
+// must do / must say groups; dbItems and actionItem are the panel's own renderings of the same criteria
+function binaryGroups(d, ev, tc, dbItems, dbLegend, actionItem) {
+  const units = d.policy_units || {};
+  const byId = Object.fromEntries((tc?.binary_checks || []).map(c => [c.id, c]));
+  const es = ev.expected_state || {};
+  const assertions = Array.isArray(es.assertions) ? es.assertions : [];
+  const count = kinds => {
+    const cs = (tc?.binary_checks || []).filter(c => kinds.includes(c.kind));
+    return cs.length ? [cs.filter(c => c.passed).length, cs.length] : null;
+  };
+  const state = [
+    ...assertions.map((a, i) => {
+      const id = a.id || `state-${i + 1}`, chk = byId[id] || byId.state;
+      const contains = Object.entries(a.contains || {}).map(([k, v]) =>
+        `<span>${esc(k)} must contain ${[].concat(v).map(t => `<span class="mono">${esc(typeof t === 'object' ? t.value : t)}</span>`).join(', ')}</span>`);
+      const may = a.may_change?.length ? [`<span class="tp-loose">may also change: ${a.may_change.map(esc).join(', ')}</span>`] : [];
+      let html = d.db_checks?.items?.[i] ? dbItems[i] : binItem(chk, id, a.template, a.policy_ref, units,
+        `<span class="mono tp-name">${esc(a.collection)}</span> <span class="tp-extra">${[a.change, a.cardinality?.replace(/_/g, ' ')].filter(Boolean).map(esc).join(' · ')}</span>`);
+      if (d.db_checks?.items?.[i]) html = binWrap(html, chk, id, a.template, a.policy_ref, units);
+      if (contains.length || may.length) html = html.replace(/(<div class="tp-row">[\s\S]*?<\/div>)/, `$1<div class="tp-cond">${[...contains, ...may].join('')}</div>`);
+      return html;
+    }),
+    integrityItem(es, byId['no-other-changes'], units),
+  ];
+  const calls = (ev.expected_actions || []).map((a, i) => {
+    const id = a.check_id || `action-${i + 1}`, chk = byId[id];
+    return d.action_checks?.expected?.[i] ? binWrap(actionItem(a, i), chk, id, a.template, a.policy_ref, units)
+      : binItem(chk, id, a.template, a.policy_ref, units, `<span class="mono tp-name">${esc(a.name)}</span>`,
+        Object.keys(a.arguments || {}).length ? `<div class="tp-cond">${Object.entries(a.arguments).map(([k, v]) => `<span class="mono">${esc(k)}: ${esc(tpVal(v))}</span>`).join('')}</div>` : '');
+  });
+  const forbidden = (ev.prohibited_actions || []).map((a, i) => {
+    const id = a.check_id || `forbidden_action-${i + 1}`, pc = d.action_checks?.prohibited?.[i];
+    const args = Object.entries(a.arguments || {});
+    return binItem(byId[id], id, a.template, a.policy_ref, units,
+      `<span class="tp-head"><span class="mono tp-name">${esc(a.name)}</span>${pc?.call ? tpCallBtn(pc.call) : ''}</span>`,
+      `${args.length ? `<div class="tp-cond">${args.map(([k, v]) => `<span class="mono">${esc(k)} = ${esc(tpVal(v))}</span>`).join('')}</div>` : '<div class="tp-cond"><span>with any arguments</span></div>'}${
+        pc?.violated && pc.arguments ? `<div class="tp-cond"><span class="tp-got">called with: ${Object.entries(pc.arguments).map(([k, v]) => `${esc(k)} = ${esc(tpVal(v))}`).join(', ') || 'no arguments'}</span></div>` : ''}`);
+  });
+  const say = (ev.must_say || []).map(s => sayItem(s, byId[s.id], d, units));
+  const callLegend = d.action_checks ? `<div class="tp-legend" title="talk-bench's matcher on tool_log.json: same tool, every compared argument equal, every result check passed.">Calls that leave no trace in the DB: the agent must have made each one.</div>` : '';
+  return [
+    tpGroup('Must do · end state', state, count(['state', 'state_integrity']), null, 'DO_STATE', 'checks held / checks', dbLegend),
+    tpGroup('Must do · calls', calls, count(['action']), null, 'DO_CALL', 'checks held / checks', callLegend),
+    tpGroup('Must not call', forbidden, count(['forbidden_action']), null, 'DO_FORBID', 'checks held / checks'),
+    tpGroup('Must say', say, count(['say']), null, 'SAY', 'checks held / checks',
+      '<div class="tp-legend" title="Values are matched after typed normalization: a date in any spoken form, an amount by its value, a phone or digit string by its digits, a phrase case-insensitively.">Each value must be spoken by the agent inside its window; no judge.</div>'),
+  ].join('');
 }
 
 function taskPanelHTML(d) {
@@ -3233,6 +3459,7 @@ function taskPanelHTML(d) {
     ${limits.length ? `<div class="tp-limits">${limits.join(' · ')}</div>` : ''}`;
 
   // ---- grading: every criterion, by channel ----
+  const binary = ev.scoring === 'binary' || tc?.reward_model === 'binary';  // must do / must say, see binaryGroups
   const basisList = (ev.reward_basis || []).map(b => String(b).toUpperCase());
   const basis = basisList.length ? new Set(basisList) : null;
   const factors = rewardBreakdown(d.session_result, false, criteriaTotals(sc)) || {};
@@ -3289,7 +3516,7 @@ function taskPanelHTML(d) {
       : 'Text is compared after canonicalization (case, punctuation, spelled-out digits, currency and phone formatting); numbers and booleans must match in type too (36 ≠ 36.0). A nested expected value passes when every key it lists matches; lists keep length and order unless marked $unordered.'}">${dbFields
       ? 'Each field compared with the final DB in run_meta.json; the score is the share of equal fields.'
       : 'Compared with the final DB in run_meta.json, and with db_state_initial.json for what the call created or updated. An assertion counts only as a whole: the rows its selector picks, kept to those its change names, must be as many as it asks and each have every expected field.'}</div>
-    ${dc.problem ? `<div class="tp-problem">${esc(DB_PROBLEMS[dc.problem] || dc.problem)}</div>` : ''}
+    ${dc.problem ? `<div class="tp-problem">${esc((binary && BIN_DB_PROBLEMS[dc.problem]) || DB_PROBLEMS[dc.problem] || dc.problem)}</div>` : ''}
     ${dbBindingsHTML(dc.bindings)}`;
   const dbFactor = factors.DB ?? (dc?.total ? [dc.problem ? 0 : dc.met, dc.total] : null);
   const dbBadgeTitle = factors.DB == null && dc?.total ? "Recomputed from the DB snapshots with talk-bench's scorer; this scenario's result has no DB score"
@@ -3314,7 +3541,7 @@ function taskPanelHTML(d) {
     <div class="tp-ghead"><span>Must not</span>${tc ? `<span class="badge ${violated ? 'fail' : 'pass'}">${violated ? 'violated' : 'held'}</span>` : ''}</div>
     <ul class="tp-list">${forbidden.join('')}</ul></div>` : '';
 
-  const groups = [
+  const groups = binary ? binaryGroups(d, ev, tc, dbItems, dbLegend, actionItem) : [
     // no action_score (tau2's own reward, or a prohibited call ended scoring early): the same
     // matching recomputed from tool_log.json, as information only
     tpGroup('Actions', (ev.expected_actions || []).map(actionItem), factors.ACTION ?? (ac?.total ? [ac.met, ac.total] : null), basis, 'ACTION',
@@ -4157,7 +4384,6 @@ function talkdeskPresets(plat) {
 agent:
   name: my-talkdesk-autopilot-${plat}
   module: talkdesk_agent.agent.TalkdeskAgent
-  agents_max_supported_concurrency: 1
   mcp:
     server_url: "https://<your-tunnel>.ngrok-free.dev"
     identity_transport:
@@ -4178,9 +4404,15 @@ agent:
 ${auth}` },
     { id: `talkdesk-text-${plat}`, label: `Talkdesk Autopilot · ${P.label} (text)`, modality: 'text', module: 'talkdesk_agent.text_agent.TalkdeskTextAgent',
       yaml: `# Talkdesk Autopilot on ${P.label}, text channel. Runs in the talk-bench-talkdesk checkout.
+# Needs the MCP tool server, started from talk-bench-talkdesk/:
+#   uv run talkdesk-mcp-server --source <source> --domain <domain> --ngrok
 agent:
   name: my-talkdesk-text-agent-${plat}
   module: talkdesk_agent.text_agent.TalkdeskTextAgent
+  mcp:
+    server_url: "https://<your-tunnel>.ngrok-free.dev"
+    identity_transport:
+      type: platform_interaction_id
   params:
     agent_system_id: "<agent_system_id of your ${P.label} agent>"
     api_base_url: "${P.api}"
@@ -4213,7 +4445,7 @@ const AGENT_PRESETS = [  // first row: Gemini Live and the four Talkdesk presets
     yaml: `agent:
   name: my-openai-realtime
   module: voice_agent.openai_realtime.OpenAIRealtimeAgent
-  agents_max_supported_concurrency: 1
+  agents_max_supported_concurrency: 3   # the --max-concurrency default; use 1 on low OpenAI usage tiers
   params:
     model: gpt-realtime-2            # for Azure: the deployment name, plus base_url below
     # base_url: "https://<resource>.openai.azure.com/openai/v1"
@@ -4226,6 +4458,23 @@ const AGENT_PRESETS = [  // first row: Gemini Live and the four Talkdesk presets
       silence_duration_ms: 500
       create_response: true
       interrupt_response: true
+    reasoning_effort: xhigh          # minimal | low | medium | high | xhigh (gpt-realtime-2+ only)
+` },
+  { id: 'cascaded', label: 'Cascaded (Azure ASR + LLM + TTS)', modality: 'voice', module: 'voice_agent.cascaded.CascadedAgent',
+    yaml: `# ASR -> LLM -> TTS: Azure Speech hears the caller, an Azure OpenAI deployment answers and calls
+# the tools, Azure Speech speaks the reply. Credentials come from the checkout's .env
+# (AZURE_API_BASE / AZURE_API_KEY, AZURE_SPEECH_KEY / AZURE_SPEECH_REGION).
+agent:
+  name: my-cascaded-agent
+  module: voice_agent.cascaded.CascadedAgent
+  params:
+    llm_model: azure/gpt-4.1            # azure/<deployment>; gpt-6* and Claude: azure/responses/<deployment>
+    asr_model: azure-speech/en-US
+    tts_model: azure-speech-tts/en-US-DavisNeural
+    tts_voice: en-US-DavisNeural
+    tts_sample_rate: 24000
+    greeting: "Hello, how can I help you?"
+    end_of_turn_silence_ms: 1500
 ` },
   { id: 'elevenlabs', label: 'ElevenLabs agent (voice)', modality: 'voice', module: 'voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent',
     yaml: `agent:
@@ -4285,6 +4534,7 @@ const testState = {
   catalog: [],         // scenarios the current source/domain/split resolve to
   catalogKey: '',
   picked: new Set(),   // scenario ids chosen for --scenario-ids (empty = the whole split)
+  azure: { status: 'idle', data: null, error: '' },  // /api/test/azure_models, for the cascaded agent's LLM picker
   schedules: [],       // /api/test/schedules: tests waiting for their start time
   editingSchedule: null,  // id of the schedule the editor and schedule form were filled from
   resumable: [],       // /api/test/resumable: runs (checkouts, and the archive's from this page) with scenarios left for --resume
@@ -4372,8 +4622,10 @@ const QUICK_FIELDS = {
   server_url: { label: 'MCP server', path: 'mcp.server_url', hint: 'https://<your-tunnel>.ngrok-free.dev' },
   agent_system_id: { label: 'Talkdesk agent', path: 'params.agent_system_id', hint: '<agent_system_id of your agent>' },
   agent_id: { label: 'ElevenLabs agent', path: 'params.agent_id', hint: 'agent_…' },
+  llm_model: { label: 'LLM', path: 'params.llm_model', hint: 'azure/<deployment>', azure: true },
 };
 const COMPACT_AGENTS = [  // matched by the agent module's prefix
+  { kind: 'cascaded', prefix: 'voice_agent.cascaded.', fields: ['llm_model'] },
   { kind: 'talkdesk', prefix: 'talkdesk_agent.', fields: ['server_url', 'agent_system_id'] },
   { kind: 'elevenlabs', prefix: 'voice_agent.elevenlabs_sdk.', fields: ['agent_id'] },
   { kind: 'gemini', prefix: 'voice_agent.gemini_live.', fields: [] },
@@ -4481,7 +4733,13 @@ function renderQuickFields() {
   const c = compactAgent(el.value);
   if (box.dataset.kind !== (c?.kind || '')) {  // rebuilt only when the kind changes, so a field keeps its focus
     box.dataset.kind = c?.kind || '';
-    box.innerHTML = (c?.fields || []).map(key => { const f = QUICK_FIELDS[key]; return `
+    box.innerHTML = (c?.fields || []).map(key => { const f = QUICK_FIELDS[key]; return f.azure ? `
+      <div class="field">
+        <label for="quick-${key}">${f.label} — <span class="mono">${f.path}</span></label>
+        <div class="paste-row"><select id="quick-${key}" data-quick-key="${key}"></select>
+          <button class="navbtn" type="button" data-azure-refresh title="List and try the Azure deployments again">Recheck</button></div>
+        <span class="help" id="quickHelp-${key}"></span>
+      </div>` : `
       <div class="field">
         <label for="quick-${key}">${f.label} — <span class="mono">${f.path}</span></label>
         <div class="paste-row"><input id="quick-${key}" data-quick-key="${key}" spellcheck="false" autocomplete="off">
@@ -4494,10 +4752,63 @@ function renderQuickFields() {
   toggle.textContent = testState.showYaml ? 'Hide YAML' : 'Edit full YAML';
   for (const key of c?.fields || []) {
     const input = document.getElementById(`quick-${key}`);
+    if (QUICK_FIELDS[key].azure) { renderAzureSelect(input, yamlValue(el.value, key)); continue; }
     if (document.activeElement === input) continue;  // don't rewrite what is being typed
     const v = yamlValue(el.value, key);
     input.value = isHole(v) ? '' : v;
     input.placeholder = /<[^<>]+>/.test(v) ? v : QUICK_FIELDS[key].hint;
+  }
+}
+
+/* The cascaded agent's LLM: the chat deployments on the checkout's Azure OpenAI resource, each tried
+   once by the server the way CascadedAgent calls it (/api/test/azure_models). The option value is the
+   llm_model string that worked — azure/<deployment>, or azure/responses/<deployment> for the ones that
+   take tools only on the Responses API; deployments that failed are listed disabled with the error. */
+async function loadAzureModels(refresh = false) {
+  const az = testState.azure;
+  if (az.status === 'loading') return;
+  az.status = 'loading';
+  renderQuickFields();
+  try {
+    const r = await fetch(`/api/test/azure_models${refresh ? '?refresh=1' : ''}`), body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail ? apiDetail(body) : `HTTP ${r.status}`);
+    az.data = body;
+    az.status = 'ok';
+  } catch (e) {
+    az.status = 'err';
+    az.error = e.message;
+  }
+  renderQuickFields();
+}
+
+function renderAzureSelect(select, current) {
+  const az = testState.azure, help = document.getElementById(`quickHelp-${select.dataset.quickKey}`);
+  if (az.status === 'idle') { loadAzureModels(); return; }
+  const models = az.data?.models || [];
+  const usable = models.filter(m => m.llm_model);
+  const opts = [];
+  if (current && !usable.some(m => m.llm_model === current)) {
+    opts.push(`<option value="${esc(current)}">${esc(current)}${az.status === 'ok' ? ' (from the YAML, not on this resource)' : ''}</option>`);
+  }
+  for (const m of usable) {
+    const label = m.deployment + (m.model !== m.deployment ? ` (${m.model})` : '') + (m.llm_model.includes('/responses/') ? ' · Responses API' : '');
+    opts.push(`<option value="${esc(m.llm_model)}">${esc(label)}</option>`);
+  }
+  for (const m of models.filter(m => !m.llm_model)) {
+    opts.push(`<option disabled>${esc(m.deployment)} — unusable: ${esc((m.error || '').replace(/^LiteLLM request failed for model \S+; /, '').slice(0, 90))}</option>`);
+  }
+  const html = opts.join('');
+  if (select.dataset.html !== html) { select.innerHTML = html; select.dataset.html = html; }
+  select.value = current;
+  select.disabled = az.status === 'loading';
+  document.querySelector('[data-azure-refresh]').disabled = az.status === 'loading';
+  if (help) {
+    help.style.color = az.status === 'err' ? 'var(--fail)' : '';
+    help.textContent = az.status === 'loading' ? 'Listing the Azure deployments and trying each one with a tool call (~10 s)…'
+      : az.status === 'err' ? `Couldn't list the Azure deployments: ${az.error}`
+      : `${usable.length} of ${models.length} chat deployments on ${az.data.resource} work with tools`
+        + ` · checked ${new Date(az.data.checked_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+        + (az.data.skipped?.length ? ` · not chat models: ${az.data.skipped.join(', ')}` : '');
   }
 }
 
@@ -5315,6 +5626,7 @@ async function renderTest(params) {
     if (preset) { applyPreset(preset.dataset.preset); return; }
     const paste = e.target.closest('[data-quick-paste]');
     if (paste) { quickPaste(paste.dataset.quickPaste); return; }
+    if (e.target.closest('[data-azure-refresh]')) { loadAzureModels(true); return; }
     if (e.target.closest('#yamlToggle, [data-yaml-open]')) {
       testState.showYaml = !!e.target.closest('[data-yaml-open]') || !testState.showYaml;
       renderQuickFields();
