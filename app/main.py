@@ -243,10 +243,32 @@ def _load_run_notes() -> dict[str, str]:
     }
 
 
+_index_signature_seen: tuple | None = None
+
+
+def _index_signature() -> tuple:
+    """What the cached index depends on that a run written from a terminal (talk-bench
+    --output-dir <data dir>) changes: the data dir itself (a run added or removed) and every
+    unfinished run (a scenario added, results.json written). Finished runs are not stat'ed."""
+    if not DATA_DIR.exists():
+        return ()
+    sig: list = [DATA_DIR.stat().st_mtime_ns]
+    for run_dir in DATA_DIR.iterdir():
+        if run_dir.is_dir() and not run_dir.name.startswith(".") and not (run_dir / "results.json").exists():
+            sig.append((run_dir.name, run_dir.stat().st_mtime_ns))
+    return tuple(sorted(sig, key=str))
+
+
 @app.get("/api/runs")
 def api_runs():
+    global _index_signature_seen
+    signature = _index_signature()
+    if signature != _index_signature_seen:
+        _invalidate_index()
+        _index_signature_seen = signature
     return {
         "runs": build_index(),
+        "live": sorted(_live_runs()),
         "stars": sorted(_load_stars()),
         "notes": _load_run_notes(),
         "llm_model": LLM_MODEL,
@@ -283,6 +305,219 @@ def api_note(path: str = Form(...), note: str = Form("")):
             notes.pop(path, None)
         _write_json(RUN_NOTES_FILE, dict(sorted(notes.items())), indent=2)
     return {"path": path, "note": note}
+
+
+# ---- live view of runs a talk-bench process is still writing ----
+# A trial's files land in its directory only when the trial ends, so an unfinished run is followed
+# through what is already out: the process's stdout log (the orchestrator's
+# "HH:MM:SS.fff [scenario] +12.3s ROLE: …" lines, texts cut at 120 characters) and the tool server's
+# per-conversation GET /tool_log. Only processes started with --output-dir <this data dir> count.
+_LIVE_TURN_RE = re.compile(r"^(\d\d):(\d\d):(\d\d)\.(\d+) \[([^\]]+)\] \+([\d.]+)s ([A-Z_]+): (.*)$")
+_LIVE_KIND_RE = re.compile(r'^([a-z_]+)(?: \(([\d.]+)s\))?: "(.*)"$')
+_LIVE_START_RE = re.compile(r"^\[(.+)__trial_(\d+)\] _execute_scenario start")
+_LIVE_CONV_RE = re.compile(r"^\[(.+)__trial_(\d+)\] MCP reset starting \(conversation_id=(\w+)\)")
+_LIVE_DELETE_RE = re.compile(r"^\[(.+)__trial_(\d+)\] MCP context delete starting")
+_LIVE_RETRY_RE = re.compile(r"^scenario (\S+) trial (\d+) attempt (\d+)/(\d+) ended with EndReason\.(\w+)")
+_LIVE_DONE_RE = re.compile(r"^\[\d+/\d+\] (\S+) \(trial (\d+)/\d+\): EndReason\.(\w+) \[([\d.]+)s\]")
+_LIVE_TEXT_CAP = 120  # orchestrator._log cuts utterances at item.text[:120]
+_live_log_cache: dict[str, tuple[tuple, dict]] = {}
+_live_tool_cache: dict[str, list] = {}  # conversation id -> last tool log fetched (the server drops it at trial end)
+
+
+def _live_processes() -> list[dict]:
+    """talk-bench run processes writing into DATA_DIR: pid, argv, cwd, stdout path (one per log)."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    procs: dict[str, dict] = {}
+    data_dir = DATA_DIR.resolve()
+    for line in out.splitlines():
+        pid, _, cmd = line.strip().partition(" ")
+        if "talk-bench" not in cmd or " run " not in cmd + " ":
+            continue
+        try:
+            argv = shlex.split(cmd)
+        except ValueError:
+            continue
+        if not any(Path(a).name == "talk-bench" for a in argv) or "run" not in argv or "--output-dir" not in argv[:-1]:
+            continue
+        files = _lsof_cwd_stdout(pid)
+        cwd, stdout = files.get("cwd"), files.get("1")
+        out_dir = Path(argv[argv.index("--output-dir") + 1]).expanduser()
+        if not out_dir.is_absolute():
+            if not cwd:
+                continue
+            out_dir = Path(cwd) / out_dir
+        if out_dir.resolve() != data_dir or not stdout or not Path(stdout).is_file():
+            continue
+        def opt(name: str) -> str | None:
+            return argv[argv.index(name) + 1] if name in argv[:-1] else None
+        config = opt("--config")
+        if config and not Path(config).is_absolute() and cwd:
+            config = str(Path(cwd) / config)
+        # `uv run talk-bench …` and the python it starts share the log; keep the inner (last) pid
+        procs[stdout] = {"pid": int(pid), "log": stdout, "config": config, "domain": opt("--domain")}
+    return list(procs.values())
+
+
+def _lsof_cwd_stdout(pid: str) -> dict[str, str]:
+    try:
+        out = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd,1", "-Fn"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    files, fd = {}, None
+    for line in out.splitlines():
+        if line.startswith("f"):
+            fd = line[1:]
+        elif line.startswith("n") and fd:
+            files[fd] = line[1:]
+    return files
+
+
+def _live_run_dir(proc: dict) -> Path | None:
+    """The newest unfinished run in DATA_DIR whose run_config.json names this process's --config."""
+    best = None
+    for run_dir in DATA_DIR.iterdir():
+        if not run_dir.is_dir() or run_dir.name.startswith(".") or (run_dir / "results.json").exists():
+            continue
+        cfg = (_load_json(run_dir / "run_config.json") or {}).get("run_config") or {}
+        if proc["config"] and cfg.get("agent_config_path") != proc["config"]:
+            continue
+        ts = TS_RE.search(run_dir.name)
+        key = (ts.group(1) if ts else "", run_dir.stat().st_mtime)
+        if best is None or key > best[0]:
+            best = (key, run_dir)
+    return best[1] if best else None
+
+
+def _live_runs() -> dict[str, dict]:
+    """run path -> process, for every run a live talk-bench process is writing."""
+    runs = {}
+    for proc in _live_processes():
+        run_dir = _live_run_dir(proc)
+        if run_dir is not None:
+            runs[run_dir.name] = proc
+    return runs
+
+
+def _live_clock(anchor: float) -> Callable[[int, int, int, int], float]:
+    """Log lines carry a local wall clock only; place each on the day that keeps them after the run start."""
+    base = time.mktime(datetime.fromtimestamp(anchor).replace(hour=0, minute=0, second=0, microsecond=0).timetuple())
+    def at(h: int, m: int, s: int, frac: int) -> float:
+        t = base + h * 3600 + m * 60 + s + frac / 1000
+        while t < anchor - 3600:
+            t += 86400
+        return t
+    return at
+
+
+def _parse_live_log(log: Path, anchor: float) -> dict:
+    st = log.stat()
+    key = (st.st_size, st.st_mtime_ns, anchor)
+    cached = _live_log_cache.get(str(log))
+    if cached and cached[0] == key:
+        return cached[1]
+    clock = _live_clock(anchor)
+    attempts: list[dict] = []
+    active: dict[str, list[dict]] = {}  # scenario -> attempts started, not yet ended
+    stage = "running"
+    notes: list[str] = []
+
+    def find(sid: str, trial: int) -> dict | None:
+        return next((a for a in reversed(active.get(sid, [])) if a["trial"] == trial), None)
+
+    def close(sid: str, trial: int, reason: str) -> None:
+        a = find(sid, trial)
+        if a:
+            a["status"], a["end_reason"] = "ended", reason
+            active[sid].remove(a)
+
+    with log.open(errors="replace") as f:
+        for raw in f:
+            line = raw.rstrip("\n")
+            if m := _LIVE_TURN_RE.match(line):
+                h, mi, s, frac, sid, rel, role, msg = m.groups()
+                live = active.get(sid) or []
+                if not live:
+                    continue
+                a = live[-1]
+                if len(live) > 1:
+                    a["ambiguous"] = True
+                ev = {"t": clock(int(h), int(mi), int(s), int(frac[:3].ljust(3, "0"))), "rel": float(rel), "role": role}
+                if k := _LIVE_KIND_RE.match(msg):
+                    ev.update(kind=k.group(1), text=k.group(3), truncated=len(k.group(3)) >= _LIVE_TEXT_CAP)
+                    if k.group(2):
+                        ev["duration_s"] = float(k.group(2))
+                else:
+                    ev["text"] = msg
+                a["events"].append(ev)
+            elif m := _LIVE_START_RE.match(line):
+                sid, trial = m.group(1), int(m.group(2))
+                prev = sum(1 for a in attempts if a["scenario"] == sid and a["trial"] == trial)
+                a = {"scenario": sid, "trial": trial, "attempt": prev + 1, "status": "running",
+                     "end_reason": None, "conversation_id": None, "events": [], "ambiguous": False}
+                attempts.append(a)
+                active.setdefault(sid, []).append(a)
+            elif m := _LIVE_CONV_RE.match(line):
+                if a := find(m.group(1), int(m.group(2))):
+                    a["conversation_id"] = m.group(3)
+            elif m := _LIVE_DELETE_RE.match(line):
+                if a := find(m.group(1), int(m.group(2))):
+                    a["finalizing"] = True
+            elif m := _LIVE_RETRY_RE.match(line):
+                close(m.group(1), int(m.group(2)), m.group(5))
+            elif m := _LIVE_DONE_RE.match(line):
+                close(m.group(1), int(m.group(2)) - 1, m.group(3))  # "(trial 2/3)" is 1-based
+            elif line.startswith("Done: "):
+                stage = "scoring"
+                notes.append(line)
+            elif line.startswith(("Score: ", "Results: ")):
+                notes.append(line)
+    parsed = {"attempts": attempts, "stage": stage, "notes": notes}
+    _live_log_cache[str(log)] = (key, parsed)
+    return parsed
+
+
+def _live_tool_log(server_url: str | None, conversation_id: str | None) -> list | None:
+    if not server_url or not conversation_id or urlsplit(server_url).scheme not in ("http", "https"):
+        return _live_tool_cache.get(conversation_id or "")
+    req = urllib.request.Request(server_url.rstrip("/") + "/tool_log", headers={"X-Ext-Request-Id": conversation_id})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            calls = json.load(resp)
+        if isinstance(calls, list):
+            _live_tool_cache[conversation_id] = calls
+    except (OSError, ValueError):
+        pass  # the conversation was finalized (404) or the server is down: keep the last snapshot
+    return _live_tool_cache.get(conversation_id)
+
+
+@app.get("/api/live")
+def api_live(path: str = Query(...)):
+    run_dir = _data_dir_at_depth(path, 1, "run")
+    proc = _live_runs().get(run_dir.name)
+    if proc is None:
+        return {"live": False, "finished": (run_dir / "results.json").exists()}
+    ts = TS_RE.search(run_dir.name)
+    anchor = (datetime.strptime(ts.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
+              if ts else run_dir.stat().st_ctime)
+    parsed = _parse_live_log(Path(proc["log"]), anchor)
+    mcp_url = ((((_load_json(run_dir / "run_config.json") or {}).get("run_config") or {})
+               .get("agent_config") or {}).get("mcp") or {}).get("server_url")
+    attempts = []
+    for a in parsed["attempts"]:
+        # tool calls: the tool server is asked only while the conversation is open; afterwards the
+        # last snapshot is reused (its context is deleted when the trial ends)
+        open_conv = a["status"] == "running" and not a.get("finalizing")
+        calls = (_live_tool_log(mcp_url, a["conversation_id"]) if open_conv
+                 else _live_tool_cache.get(a["conversation_id"] or ""))
+        sdir = run_dir / f"{a['scenario']}__trial_{a['trial']}"
+        attempts.append({**a, "tool_calls": calls or [], "tool_log_source": "mcp" if calls is not None else None,
+                         "has_files": (sdir / "conversation.json").exists()})
+    return {"live": True, "pid": proc["pid"], "log": proc["log"], "stage": parsed["stage"],
+            "notes": parsed["notes"], "mcp_server_url": mcp_url, "attempts": attempts, "now": time.time()}
 
 
 @app.get("/api/run")
