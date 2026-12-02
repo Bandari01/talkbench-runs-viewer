@@ -27,7 +27,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from aiohttp import ClientSession, ClientTimeout, web
+from aiohttp import (ClientOSError, ClientSession, ClientTimeout, ServerDisconnectedError, TCPConnector,
+                     TraceConfig, web)
 
 PASS_HEADERS = ("content-type", "accept", "user-agent", "openai-beta")
 
@@ -85,11 +86,40 @@ def _summarize_json(resp: dict) -> dict:
             "finish_reason": choice.get("finish_reason"), "usage": resp.get("usage"), "model": resp.get("model")}
 
 
-def make_app(upstream: str, out: Path, api_version: str) -> web.Application:
+def _trace_config() -> TraceConfig:
+    """Note per call whether it reused a pooled connection to Azure or paid for a new TCP + TLS handshake."""
+    tc = TraceConfig()
+
+    async def create_start(session, ctx, params):
+        if isinstance(ctx.trace_request_ctx, dict):
+            ctx.trace_request_ctx["connect_started"] = time.time()
+
+    async def create_end(session, ctx, params):
+        if isinstance(ctx.trace_request_ctx, dict):
+            rc = ctx.trace_request_ctx
+            rc["conn_reused"] = False
+            rc["connect_ms"] = round((time.time() - rc.get("connect_started", time.time())) * 1000, 1)
+
+    async def reuse(session, ctx, params):
+        if isinstance(ctx.trace_request_ctx, dict):
+            ctx.trace_request_ctx["conn_reused"] = True
+
+    tc.on_connection_create_start.append(create_start)
+    tc.on_connection_create_end.append(create_end)
+    tc.on_connection_reuseconn.append(reuse)
+    return tc
+
+
+def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 120.0) -> web.Application:
     upstream = upstream.rstrip("/")
 
     async def on_startup(app: web.Application) -> None:
-        app["http"] = ClientSession(timeout=ClientTimeout(total=600, sock_connect=15), auto_decompress=True)
+        # One session for the proxy's lifetime, so calls share pooled keep-alive connections. aiohttp's default
+        # closes a connection after 15 s idle, shorter than the pause between a caller's turns, and every reconnect
+        # costs a TCP + TLS handshake (~0.9 s at 300 ms RTT to East US 2).
+        connector = TCPConnector(keepalive_timeout=keepalive_s, limit=32, enable_cleanup_closed=True)
+        app["http"] = ClientSession(connector=connector, timeout=ClientTimeout(total=600, sock_connect=15),
+                                    auto_decompress=True, trace_configs=[_trace_config()])
 
     async def on_cleanup(app: web.Application) -> None:
         await app["http"].close()
@@ -111,8 +141,21 @@ def make_app(upstream: str, out: Path, api_version: str) -> web.Application:
                   "stream": bool(isinstance(body, dict) and body.get("stream")),
                   "request": body if body is not None else raw_body.decode("utf-8", "replace")[:20000]}
         first_byte, collected, resp_out = None, bytearray(), None
+        trace: dict = {}
         try:
-            async with request.app["http"].request(request.method, url, data=raw_body or None, headers=headers) as up:
+            for attempt in (1, 2):
+                trace.clear()
+                try:
+                    up = await request.app["http"].request(request.method, url, data=raw_body or None, headers=headers,
+                                                           trace_request_ctx=trace)
+                    break
+                except (ServerDisconnectedError, ClientOSError) as e:
+                    # Azure closed a pooled connection we thought was alive; nothing was answered, so send it once more.
+                    if attempt == 2:
+                        raise
+                    record["retried_after"] = f"{type(e).__name__}: {e}"
+            record["conn_reused"], record["connect_ms"] = trace.get("conn_reused"), trace.get("connect_ms")
+            async with up:  # releases the connection back to the pool
                 record["status"] = up.status
                 resp_out = web.StreamResponse(status=up.status)
                 ctype = up.headers.get("Content-Type", "application/json")
@@ -172,12 +215,14 @@ def main() -> None:
     p.add_argument("--upstream", required=True, help="Azure OpenAI resource URL, e.g. https://<resource>.openai.azure.com")
     p.add_argument("--port", type=int, default=8399)
     p.add_argument("--out", type=Path, default=Path(__file__).resolve().parent.parent / "data" / ".llm-calls")
+    p.add_argument("--keepalive", type=float, default=120.0,
+                   help="seconds an idle pooled connection to Azure stays open (aiohttp's default is 15)")
     p.add_argument("--api-version", default="2025-03-01-preview",
                    help="added to calls that arrive without Azure paths (the OpenAI Java SDK's Azure default)")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     print(f"LLM proxy on 127.0.0.1:{a.port} -> {a.upstream}, recording to {a.out}", flush=True)
-    web.run_app(make_app(a.upstream, a.out, a.api_version), host="127.0.0.1", port=a.port, print=None)
+    web.run_app(make_app(a.upstream, a.out, a.api_version, a.keepalive), host="127.0.0.1", port=a.port, print=None)
 
 
 if __name__ == "__main__":

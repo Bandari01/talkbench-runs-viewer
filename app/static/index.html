@@ -2191,6 +2191,8 @@ function llmCallHTML(c, tsHTML) {
         · <span class="llm-lat${c.latency_ms > 5000 ? ' slow' : ''}" title="request sent → last byte">${fmtMs(c.latency_ms)}</span>
         <span class="muted" title="request sent → first byte">(TTFB ${fmtMs(c.ttfb_ms)})</span>
         ${tokens ? `· <span class="muted">${tokens}</span>` : ''}
+        ${c.conn_reused === false ? `<span class="badge warn" title="no pooled connection to Azure was open: this call paid for a new TCP + TLS handshake">new connection${c.connect_ms != null ? ' ' + fmtMs(c.connect_ms) : ''}</span>` : ''}
+        ${c.retried ? '<span class="badge warn" title="Azure had closed the pooled connection; the proxy sent the request again">retried</span>' : ''}
         ${c.status && c.status !== 200 ? `<span class="badge fail">HTTP ${c.status}</span>` : ''}</div>
       <div class="llm-out">${llmOutputHTML(c)}</div>
       <details class="llm-detail"><summary>prompt (${c.messages} messages${c.tools ? `, ${c.tools} tools` : ''}) &amp; response</summary>

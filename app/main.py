@@ -2069,6 +2069,7 @@ def _llm_summary(rec: dict, day: str) -> dict:
     return {
         "id": rec.get("id"), "day": day, "t": rec.get("started_at"), "end": rec.get("ended_at"),
         "ttfb_ms": rec.get("ttfb_ms"), "latency_ms": rec.get("latency_ms"), "status": rec.get("status"),
+        "conn_reused": rec.get("conn_reused"), "connect_ms": rec.get("connect_ms"), "retried": bool(rec.get("retried_after")),
         "error": error, "deployment": rec.get("deployment"), "stream": rec.get("stream"),
         "messages": len(msgs), "tools": len(req.get("tools") or []),
         "title": _llm_agent_label(msgs, system),
