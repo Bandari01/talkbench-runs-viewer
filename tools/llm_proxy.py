@@ -1,0 +1,184 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["aiohttp>=3.9,<4"]
+# ///
+"""Recording proxy for the LLM calls a local agent platform makes to Azure OpenAI.
+
+Point the platform's OpenAI base URL at this proxy (for ai-agent-system: OPENAI_API_BASE in the
+Quarkus module's .env). Every request is forwarded to --upstream unchanged in content, streamed
+back as it arrives, and written as one JSON file per call to
+<out>/<YYYYMMDD>/<HHMMSS.mmm>-<id>.json with the request body (the prompt), the response (for a
+streamed call, the content, tool calls, finish reason and usage rebuilt from the SSE chunks),
+time to first byte and total latency. The viewer matches the files to a trial by time.
+
+The API key passes through from the caller's request (api-key or Authorization: Bearer) and is
+never written. A path that is not already Azure-shaped (/openai/...) — what the OpenAI Java SDK
+sends to a non-Azure host — is mapped to /openai/deployments/<body.model>/<path>?api-version=...
+
+    uv run --script tools/llm_proxy.py --upstream https://<resource>.openai.azure.com --port 8399
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from aiohttp import ClientSession, ClientTimeout, web
+
+PASS_HEADERS = ("content-type", "accept", "user-agent", "openai-beta")
+
+
+def _target(upstream: str, path_qs: str, path: str, query: dict, body: dict | None, api_version: str) -> str:
+    if path.startswith("/openai/"):
+        return upstream + path_qs
+    model = (body or {}).get("model")
+    if not model:
+        return upstream + "/openai" + path_qs
+    q = dict(query)
+    q.setdefault("api-version", api_version)
+    qs = "&".join(f"{k}={v}" for k, v in q.items())
+    return f"{upstream}/openai/deployments/{model}{path}?{qs}"
+
+
+def _rebuild_stream(raw: bytes) -> dict:
+    """Merge chat.completion.chunk events into one message: content, tool calls, finish reason, usage."""
+    content, tool_calls, finish, usage, model, chunks = [], {}, None, None, None, 0
+    for line in raw.decode("utf-8", "replace").splitlines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        try:
+            ev = json.loads(data)
+        except ValueError:
+            continue
+        chunks += 1
+        model = ev.get("model") or model
+        usage = ev.get("usage") or usage
+        for ch in ev.get("choices") or []:
+            delta = ch.get("delta") or {}
+            if delta.get("content"):
+                content.append(delta["content"])
+            for tc in delta.get("tool_calls") or []:
+                slot = tool_calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "arguments": ""})
+                slot["id"] = tc.get("id") or slot["id"]
+                fn = tc.get("function") or {}
+                slot["name"] += fn.get("name") or ""
+                slot["arguments"] += fn.get("arguments") or ""
+            finish = ch.get("finish_reason") or finish
+    return {"content": "".join(content) or None, "tool_calls": [tool_calls[i] for i in sorted(tool_calls)],
+            "finish_reason": finish, "usage": usage, "model": model, "chunks": chunks}
+
+
+def _summarize_json(resp: dict) -> dict:
+    choice = (resp.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    return {"content": msg.get("content"),
+            "tool_calls": [{"id": tc.get("id"), "name": (tc.get("function") or {}).get("name"),
+                            "arguments": (tc.get("function") or {}).get("arguments")}
+                           for tc in msg.get("tool_calls") or []],
+            "finish_reason": choice.get("finish_reason"), "usage": resp.get("usage"), "model": resp.get("model")}
+
+
+def make_app(upstream: str, out: Path, api_version: str) -> web.Application:
+    upstream = upstream.rstrip("/")
+
+    async def on_startup(app: web.Application) -> None:
+        app["http"] = ClientSession(timeout=ClientTimeout(total=600, sock_connect=15), auto_decompress=True)
+
+    async def on_cleanup(app: web.Application) -> None:
+        await app["http"].close()
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        started = time.time()
+        raw_body = await request.read()
+        try:
+            body = json.loads(raw_body) if raw_body else None
+        except ValueError:
+            body = None
+        url = _target(upstream, request.path_qs, request.path, request.query, body if isinstance(body, dict) else None, api_version)
+        headers = {k: v for k, v in request.headers.items() if k.lower() in PASS_HEADERS}
+        key = request.headers.get("api-key") or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if key:
+            headers["api-key"] = key
+        record = {"id": uuid.uuid4().hex[:12], "started_at": started, "method": request.method, "path": request.path,
+                  "deployment": (body or {}).get("model") if isinstance(body, dict) else None,
+                  "stream": bool(isinstance(body, dict) and body.get("stream")),
+                  "request": body if body is not None else raw_body.decode("utf-8", "replace")[:20000]}
+        first_byte, collected, resp_out = None, bytearray(), None
+        try:
+            async with request.app["http"].request(request.method, url, data=raw_body or None, headers=headers) as up:
+                record["status"] = up.status
+                resp_out = web.StreamResponse(status=up.status)
+                ctype = up.headers.get("Content-Type", "application/json")
+                resp_out.content_type = ctype.split(";")[0]
+                for h in ("x-request-id", "apim-request-id", "x-ms-region"):
+                    if h in up.headers:
+                        resp_out.headers[h] = up.headers[h]
+                        record.setdefault("upstream_headers", {})[h] = up.headers[h]
+                await resp_out.prepare(request)
+                async for chunk in up.content.iter_any():
+                    if first_byte is None:
+                        first_byte = time.time()
+                    collected += chunk
+                    await resp_out.write(chunk)
+                await resp_out.write_eof()
+                is_sse = "event-stream" in ctype
+        except Exception as e:  # upstream unreachable, client went away, ...
+            record["error"] = f"{type(e).__name__}: {e}"
+            is_sse = False
+            if resp_out is None:
+                resp_out = web.json_response({"error": {"message": record["error"], "type": "proxy_error"}}, status=502)
+        ended = time.time()
+        if request.method != "POST":  # health checks and port probes (GET /) are not LLM calls
+            return resp_out
+        record.update(first_byte_at=first_byte, ended_at=ended, latency_ms=round((ended - started) * 1000, 1),
+                      ttfb_ms=round((first_byte - started) * 1000, 1) if first_byte else None)
+        if collected:
+            if is_sse:
+                record["response"] = _rebuild_stream(bytes(collected))
+            else:
+                try:
+                    parsed = json.loads(collected)
+                    record["response"] = _summarize_json(parsed) if isinstance(parsed, dict) and "choices" in parsed else parsed
+                except ValueError:
+                    record["response"] = bytes(collected).decode("utf-8", "replace")[:20000]
+        stamp = datetime.fromtimestamp(started)
+        day = out / stamp.strftime("%Y%m%d")
+        day.mkdir(parents=True, exist_ok=True)
+        tmp = day / f".{record['id']}.tmp"
+        tmp.write_text(json.dumps(record, ensure_ascii=False))
+        os.replace(tmp, day / f"{stamp.strftime('%H%M%S.%f')[:10]}-{record['id']}.json")
+        usage = (record.get("response") or {}).get("usage") if isinstance(record.get("response"), dict) else None
+        print(f"{stamp:%H:%M:%S} {record.get('status', 'ERR')} {record['deployment']} "
+              f"ttfb={record['ttfb_ms']}ms total={record['latency_ms']}ms "
+              f"tokens={usage and usage.get('prompt_tokens')}/{usage and usage.get('completion_tokens')}", flush=True)
+        return resp_out
+
+    app = web.Application(client_max_size=64 * 1024 * 1024)
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    app.router.add_route("*", "/{tail:.*}", handle)
+    return app
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--upstream", required=True, help="Azure OpenAI resource URL, e.g. https://<resource>.openai.azure.com")
+    p.add_argument("--port", type=int, default=8399)
+    p.add_argument("--out", type=Path, default=Path(__file__).resolve().parent.parent / "data" / ".llm-calls")
+    p.add_argument("--api-version", default="2025-03-01-preview",
+                   help="added to calls that arrive without Azure paths (the OpenAI Java SDK's Azure default)")
+    a = p.parse_args()
+    a.out.mkdir(parents=True, exist_ok=True)
+    print(f"LLM proxy on 127.0.0.1:{a.port} -> {a.upstream}, recording to {a.out}", flush=True)
+    web.run_app(make_app(a.upstream, a.out, a.api_version), host="127.0.0.1", port=a.port, print=None)
+
+
+if __name__ == "__main__":
+    main()

@@ -35,7 +35,7 @@ import wave
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from difflib import SequenceMatcher
 from functools import cache, lru_cache
 from pathlib import Path
@@ -514,7 +514,15 @@ def api_live(path: str = Query(...)):
         calls = (_live_tool_log(mcp_url, a["conversation_id"]) if open_conv
                  else _live_tool_cache.get(a["conversation_id"] or ""))
         sdir = run_dir / f"{a['scenario']}__trial_{a['trial']}"
-        attempts.append({**a, "tool_calls": calls or [], "tool_log_source": "mcp" if calls is not None else None,
+        latest = a is max((b for b in parsed["attempts"] if (b["scenario"], b["trial"]) == (a["scenario"], a["trial"])),
+                          key=lambda b: b["attempt"])
+        if calls is None and not open_conv and latest:  # the trial's own files, once written
+            saved = _load_json(sdir / "tool_log.json")
+            calls = saved if isinstance(saved, list) else None
+        starts = [e["t"] - e["rel"] for e in a["events"] if e.get("rel") is not None]
+        window_end = time.time() if a["status"] == "running" else (a["events"][-1]["t"] + 5 if a["events"] else None)
+        llm = _llm_calls_between(min(starts) - 2, window_end) if starts and window_end else []
+        attempts.append({**a, "tool_calls": calls or [], "llm_calls": llm, "tool_log_source": "mcp" if calls is not None else None,
                          "has_files": (sdir / "conversation.json").exists()})
     return {"live": True, "pid": proc["pid"], "log": proc["log"], "stage": parsed["stage"],
             "notes": parsed["notes"], "mcp_server_url": mcp_url, "attempts": attempts, "now": time.time()}
@@ -2012,6 +2020,115 @@ def _run_meta(sdir: Path) -> dict[str, Any]:
     return meta
 
 
+# ---- LLM calls recorded by tools/llm_proxy.py ----
+# The proxy sits between a local agent platform and Azure OpenAI and writes one file per call to
+# <data dir>/.llm-calls/<YYYYMMDD>/<HHMMSS.mmm>-<id>.json (local time). Calls carry no trial id, so a
+# trial gets the calls made while it ran — right for local runs, which run one trial at a time.
+LLM_CALLS_DIR = DATA_DIR / ".llm-calls"
+_LLM_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+_LLM_DAY_RE = re.compile(r"^\d{8}$")
+
+
+@lru_cache(maxsize=4096)
+def _llm_record(path: str) -> dict | None:
+    rec = _load_json(Path(path))
+    return rec if isinstance(rec, dict) else None
+
+
+def _llm_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):  # [{"type": "text", "text": ...}, ...]
+        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
+
+_LLM_NAME_RE = re.compile(r"(?m)^#+\s*Your name is ([^.\n]+)\.")
+_LLM_ROLE_RE = re.compile(r"virtual agent called (\w[\w ]*?)[,.]")
+
+
+def _llm_agent_label(msgs: list, system: str) -> str:
+    """Which agent made the call: ai-agent-system prompts say "### Your name is X." at a line start (the
+    few-shot examples quote it inside JSON strings, so they don't match) and the coordinator's system
+    prompt says "a special virtual agent called Coordinator". Else the system prompt's first line."""
+    names = [n for m in msgs if isinstance(m, dict) for n in _LLM_NAME_RE.findall(_llm_text(m.get("content")))]
+    role = _LLM_ROLE_RE.search(system)
+    if names or role:
+        return " · ".join(x for x in (role and role.group(1), names[-1] if names else None) if x)
+    return next((ln.strip() for ln in system.splitlines() if ln.strip()), "")[:140]
+
+
+def _llm_summary(rec: dict, day: str) -> dict:
+    req = rec.get("request") if isinstance(rec.get("request"), dict) else {}
+    msgs = req.get("messages") or []
+    resp = rec.get("response") if isinstance(rec.get("response"), dict) else {}
+    usage = resp.get("usage") if isinstance(resp.get("usage"), dict) else {}
+    system = next((_llm_text(m.get("content")) for m in msgs if isinstance(m, dict) and m.get("role") in ("system", "developer")), "")
+    last = next((m for m in reversed(msgs) if isinstance(m, dict)), {})
+    error = rec.get("error") or (resp["error"].get("message") if isinstance(resp.get("error"), dict) else None)
+    return {
+        "id": rec.get("id"), "day": day, "t": rec.get("started_at"), "end": rec.get("ended_at"),
+        "ttfb_ms": rec.get("ttfb_ms"), "latency_ms": rec.get("latency_ms"), "status": rec.get("status"),
+        "error": error, "deployment": rec.get("deployment"), "stream": rec.get("stream"),
+        "messages": len(msgs), "tools": len(req.get("tools") or []),
+        "title": _llm_agent_label(msgs, system),
+        "last_role": last.get("role"), "last_input": _llm_text(last.get("content"))[:200],
+        "content": (resp.get("content") or "")[:300] if isinstance(resp.get("content"), str) else None,
+        "tool_calls": [tc.get("name") for tc in resp.get("tool_calls") or [] if isinstance(tc, dict)],
+        "finish_reason": resp.get("finish_reason"),
+        "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
+        "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+        "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+    }
+
+
+def _llm_calls_between(start: float | None, end: float | None) -> list[dict]:
+    if start is None or end is None or not LLM_CALLS_DIR.is_dir():
+        return []
+    out, day = [], datetime.fromtimestamp(start).date()
+    while day <= datetime.fromtimestamp(end).date():
+        ddir = LLM_CALLS_DIR / day.strftime("%Y%m%d")
+        if ddir.is_dir():
+            lo = datetime.fromtimestamp(start - 1).strftime("%H%M%S") if day == datetime.fromtimestamp(start).date() else ""
+            for f in sorted(ddir.glob("*.json")):
+                if f.name[:6] < lo:
+                    continue
+                rec = _llm_record(str(f))
+                if (rec and rec.get("method", "POST") == "POST" and rec.get("started_at") is not None
+                        and start <= rec["started_at"] <= end):  # GETs are port probes, not LLM calls
+                    out.append(_llm_summary(rec, ddir.name))
+        day = date.fromordinal(day.toordinal() + 1)
+    return sorted(out, key=lambda c: c["t"])
+
+
+def _trial_window(sdir: Path, conversation: Any, meta: dict) -> tuple[float | None, float | None]:
+    """When the trial ran: the timeline header's wall clock plus total_duration_ms, else the turn timestamps."""
+    start = None
+    try:
+        with (sdir / "timeline.ndjson").open() as f:
+            head = json.loads(f.readline() or "{}")
+        if head.get("kind") == "header" and head.get("start_wall_ns"):
+            start = head["start_wall_ns"] / 1e9
+    except (OSError, ValueError):
+        pass
+    stamps = [t.get("timestamp") for t in conversation or [] if isinstance(t, dict) and isinstance(t.get("timestamp"), (int, float))]
+    if start is None and stamps:
+        start = min(stamps) - 30
+    dur = meta.get("total_duration_ms")
+    end = start + dur / 1000 if start is not None and isinstance(dur, (int, float)) else (max(stamps) if stamps else None)
+    return (start - 2 if start is not None else None), (end + 5 if end is not None else None)
+
+
+@app.get("/api/llm_call")
+def api_llm_call(day: str = Query(...), id: str = Query(...)):
+    if not _LLM_DAY_RE.match(day) or not _LLM_ID_RE.match(id):
+        raise HTTPException(status_code=400, detail="invalid llm call id")
+    hits = list((LLM_CALLS_DIR / day).glob(f"*-{id}.json"))
+    if not hits:
+        raise HTTPException(status_code=404, detail="llm call not found")
+    return _llm_record(str(hits[0]))
+
+
 @app.get("/api/scenario")
 def api_scenario(path: str = Query(...)):
     sdir = _data_dir_at_depth(path, 2, "scenario")
@@ -2046,6 +2163,7 @@ def api_scenario(path: str = Query(...)):
         "db_checks": _db_checks(scenario, final_db, _load_json(sdir / "db_state_initial.json"),
                                 _as_dict(_as_dict(session_result).get("task_completion")).get("db_semantic_checks")),
         "transcript": transcript,
+        "llm_calls": _llm_calls_between(*_trial_window(sdir, conversation, meta)),
         "run_meta": meta,
         "scenario_summary": scenario_summary,
         "session_result": session_result,

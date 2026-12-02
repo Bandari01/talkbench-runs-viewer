@@ -237,6 +237,22 @@
   .live-attempt > summary { cursor: pointer; padding: 11px 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .live-attempt .live-body { padding: 4px 16px 14px; }
   .live-meta { padding: 0 16px 12px; font-size: 12.5px; }
+  .llm-call { margin: 6px 40px; padding: 6px 10px; border-left: 3px solid var(--accent, #7c6cf0); background: var(--surface-2); border-radius: 0 6px 6px 0; font-size: 12.5px; }
+  #transcript:not(.show-llm) .llm-call { display: none; }
+  .llm-tag { font-weight: 700; font-size: 11px; letter-spacing: .04em; color: var(--accent, #7c6cf0); margin-right: 4px; }
+  .llm-call .llm-lat { font-weight: 650; font-variant-numeric: tabular-nums; }
+  .llm-call .llm-lat.slow { color: var(--warn); }
+  .llm-call .llm-title { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .llm-call .llm-out { white-space: pre-wrap; }
+  .llm-call details > summary { cursor: pointer; color: var(--muted); }
+  .llm-msg { margin: 8px 0; }
+  .llm-msg .who { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .llm-msg pre { margin: 2px 0 0; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 6px; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; font-size: 12px; }
+  .llm-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin: 10px 0; }
+  .llm-table td, .llm-table th { font-size: 12.5px; padding: 4px 8px; text-align: left; white-space: nowrap; }
+  .llm-table td.llm-t { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+  .llm-table tr[data-llm] { cursor: pointer; }
+  .llm-table tr[data-llm]:hover { background: var(--surface-2); }
   h2 .badge { line-height: 18px; }  /* the scenario PASS / FAIL pill: h2's 1.3 would shrink it below the 18px of every other badge */
   .chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin: 14px 0 4px; }
   .chip { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; }
@@ -2100,6 +2116,133 @@ async function renderRun(path) {
 }
 
 
+/* ---------- LLM calls (recorded by tools/llm_proxy.py) ---------- */
+// Each call comes as a summary (latency, tokens, output); the full prompt loads when its details open.
+function mergeLlmCalls(items, calls) {
+  if (!calls?.length) return items;
+  const llm = calls.map((c, i) => ({ ...c, kind: 'llm', timestamp: c.t, llm_index: i }));
+  const out = [];
+  let j = 0;
+  for (const it of items) {
+    while (j < llm.length && it.timestamp != null && llm[j].timestamp <= it.timestamp) out.push(llm[j++]);
+    out.push(it);
+  }
+  return out.concat(llm.slice(j));
+}
+
+const fmtMs = ms => ms == null ? '—' : ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + ' s' : Math.round(ms) + ' ms';
+const fmtTok = n => n == null ? '?' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+
+function llmOutputHTML(c) {
+  if (c.error) return `<span class="badge fail">error</span> ${esc(c.error)}`;
+  const parts = [];
+  if (c.tool_calls?.length) parts.push(`→ ${c.tool_calls.map(n => `<span class="mono">${esc(n)}</span>`).join(', ')}`);
+  if (c.content) parts.push(`“${esc(c.content.length >= 300 ? c.content + '…' : c.content)}”`);
+  return parts.join(' ') || `<span class="muted">${esc(c.finish_reason || 'no output')}</span>`;
+}
+
+function llmCallHTML(c, tsHTML) {
+  const tokens = c.prompt_tokens != null
+    ? `${fmtTok(c.prompt_tokens)}→${fmtTok(c.completion_tokens)} tok${c.cached_tokens ? ` (${fmtTok(c.cached_tokens)} cached)` : ''}` : '';
+  return `
+    <div class="llm-call" id="llm-${esc(c.id)}" data-llm-id="${esc(c.id)}" data-llm-day="${esc(c.day)}">
+      <div>${tsHTML}<span class="llm-tag">LLM</span>${c.title ? `<b>${esc(c.title)}</b> · ` : ''}<span class="mono">${esc(c.deployment || '?')}</span>
+        · <span class="llm-lat${c.latency_ms > 5000 ? ' slow' : ''}" title="request sent → last byte">${fmtMs(c.latency_ms)}</span>
+        <span class="muted" title="request sent → first byte">(TTFB ${fmtMs(c.ttfb_ms)})</span>
+        ${tokens ? `· <span class="muted">${tokens}</span>` : ''}
+        ${c.status && c.status !== 200 ? `<span class="badge fail">HTTP ${c.status}</span>` : ''}</div>
+      <div class="llm-out">${llmOutputHTML(c)}</div>
+      <details class="llm-detail"><summary>prompt (${c.messages} messages${c.tools ? `, ${c.tools} tools` : ''}) &amp; response</summary>
+        <div class="llm-body muted">Loading…</div></details>
+    </div>`;
+}
+
+function llmRecordHTML(r) {
+  const req = r.request && typeof r.request === 'object' ? r.request : {};
+  const text = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => p?.text ?? JSON.stringify(p)).join('\n') : c == null ? '' : JSON.stringify(c, null, 2);
+  const msgs = (req.messages || []).map(m => {
+    const calls = (m.tool_calls || []).map(tc => `${tc.function?.name}(${tc.function?.arguments ?? ''})`).join('\n');
+    const who = [m.role, m.name, m.tool_call_id && `for ${m.tool_call_id}`].filter(Boolean).join(' · ');
+    return `<div class="llm-msg"><div class="who">${esc(who)}</div>
+      ${text(m.content) ? `<pre>${esc(text(m.content))}</pre>` : ''}${calls ? `<pre>${esc(calls)}</pre>` : ''}</div>`;
+  }).join('');
+  const params = Object.fromEntries(Object.entries(req).filter(([k]) => k !== 'messages' && k !== 'tools'));
+  const resp = r.response || {};
+  const out = typeof resp === 'object'
+    ? [resp.content && `<pre>${esc(resp.content)}</pre>`,
+       ...(resp.tool_calls || []).map(tc => `<pre>${esc(`${tc.name}(${tc.arguments ?? ''})`)}</pre>`)].filter(Boolean).join('')
+    : `<pre>${esc(resp)}</pre>`;
+  return `
+    <div class="muted">sent ${new Date(r.started_at * 1000).toLocaleTimeString()} · first byte ${fmtMs(r.ttfb_ms)} · done ${fmtMs(r.latency_ms)}${r.stream ? ' · streamed' : ''}</div>
+    <h4>Prompt</h4>${msgs || '<p class="muted">No messages</p>'}
+    ${req.tools?.length ? `<details><summary>Tools offered (${req.tools.length}): ${esc(req.tools.map(t => t.function?.name || t.name || t.type).join(', '))}</summary>${jsonPreview('tool definitions', req.tools)}</details>` : ''}
+    ${jsonPreview('request parameters', params)}
+    <h4>Response${resp.finish_reason ? ` <span class="muted">(${esc(resp.finish_reason)})</span>` : ''}</h4>
+    ${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}${out || '<p class="muted">No output</p>'}
+    ${resp.usage ? jsonPreview('usage', resp.usage) : ''}`;
+}
+
+// one listener for every timeline: fill a call's details the first time they open
+document.addEventListener('toggle', async e => {
+  const det = e.target;
+  if (!det.classList?.contains('llm-detail') || !det.open || det.dataset.loaded) return;
+  det.dataset.loaded = '1';
+  const box = det.closest('.llm-call'), body = det.querySelector('.llm-body');
+  try {
+    const r = await getJSON(`/api/llm_call?day=${encodeURIComponent(box.dataset.llmDay)}&id=${encodeURIComponent(box.dataset.llmId)}`);
+    body.classList.remove('muted');
+    body.innerHTML = llmRecordHTML(r);
+  } catch (err) {
+    delete det.dataset.loaded;
+    body.textContent = 'Could not load this call: ' + err.message;
+  }
+}, true);
+
+function llmStatsHTML(calls) {
+  const lat = calls.map(c => c.latency_ms).filter(x => x != null).sort((a, b) => a - b);
+  const q = p => lat.length ? lat[Math.min(lat.length - 1, Math.floor(p * lat.length))] : null;
+  const sum = k => calls.reduce((s, c) => s + (c[k] || 0), 0);
+  const total = lat.reduce((s, x) => s + x, 0);
+  return `<div class="llm-stats">${[
+    ['Calls', calls.length], ['LLM time', fmtMs(total)], ['p50 latency', fmtMs(q(.5))], ['p95 latency', fmtMs(q(.95))],
+    ['Max latency', fmtMs(lat[lat.length - 1])], ['Prompt tokens', fmtTok(sum('prompt_tokens'))],
+    ['Cached', fmtTok(sum('cached_tokens'))], ['Output tokens', fmtTok(sum('completion_tokens'))],
+  ].map(([k, v]) => chipHTML(k, esc(v))).join('')}</div>`;
+}
+
+function llmCardHTML(calls, t0) {
+  if (!calls?.length) return '';
+  return `
+  <div class="card" id="llmCard">
+    <div class="report-head"><h3>LLM calls <span class="muted" style="font-weight:400">(${calls.length})</span></h3></div>
+    <div class="muted" style="font-size:12.5px">Every request the agent platform sent to the model while this trial ran, recorded by the local LLM proxy (matched by time). Click a row to open its prompt in the transcript.</div>
+    ${llmStatsHTML(calls)}
+    <div class="table-wrap"><table class="llm-table">
+      <thead><tr><th>#</th><th>At</th><th>Model</th><th>TTFB</th><th>Latency</th><th>Tokens in→out</th><th>Agent</th><th>Output</th></tr></thead>
+      <tbody>${calls.map((c, i) => `<tr data-llm="${esc(c.id)}">
+        <td>${i + 1}</td><td class="mono">+${(c.t - t0).toFixed(1)}s</td><td class="mono">${esc(c.deployment || '?')}</td>
+        <td>${fmtMs(c.ttfb_ms)}</td><td><b>${fmtMs(c.latency_ms)}</b></td>
+        <td>${fmtTok(c.prompt_tokens)}→${fmtTok(c.completion_tokens)}</td>
+        <td class="llm-t" title="${esc(c.title)}">${esc(c.title)}</td>
+        <td class="llm-t">${c.error ? '<span class="badge fail">error</span>' : c.tool_calls?.length ? '→ ' + esc(c.tool_calls.join(', ')) : esc(c.content || '')}</td></tr>`).join('')}</tbody>
+    </table></div>
+  </div>`;
+}
+
+function initLlmCard() {
+  document.getElementById('llmCard')?.addEventListener('click', e => {
+    const row = e.target.closest('tr[data-llm]');
+    if (!row) return;
+    const tr = document.getElementById('transcript');
+    if (tr && !tr.classList.contains('show-llm')) document.getElementById('llmToggle')?.click();
+    const el = document.getElementById('llm-' + row.dataset.llm);
+    if (!el) return;
+    el.querySelector('details.llm-detail').open = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+}
+
+
 /* ---------- live view of an unfinished run ---------- */
 // Polls /api/live while this run page is open: the conversation comes from the talk-bench process's
 // stdout log (texts cut at 120 chars), tool calls from the tool server's /tool_log. Trial files only
@@ -2127,11 +2270,11 @@ function liveAttemptHTML(runPath, a, open) {
   return `
   <details class="live-attempt" data-key="${esc(key)}"${open ? ' open' : ''}>
     <summary><span class="mono">${esc(a.scenario)}</span> · trial ${a.trial}${a.attempt > 1 ? ` · attempt ${a.attempt}` : ''} ${state}
-      <span class="muted">${turns} turns · ${a.tool_calls.length} tool calls${last != null ? ` · +${last.toFixed(0)}s` : ''}</span>
+      <span class="muted">${turns} turns · ${a.tool_calls.length} tool calls${a.llm_calls?.length ? ` · ${a.llm_calls.length} LLM calls (${fmtMs(a.llm_calls.reduce((s, c) => s + (c.latency_ms || 0), 0))})` : ''}${last != null ? ` · +${last.toFixed(0)}s` : ''}</span>
       ${a.has_files ? `<a href="${scenHref(runPath, a.scenario + '__trial_' + a.trial)}">open trial files</a>` : ''}</summary>
     <div class="live-body">
       ${a.ambiguous ? '<p class="badge warn">Several trials of this scenario ran at once; the log does not say which trial a line belongs to, so lines may be mixed.</p>' : ''}
-      ${a.events.length || a.tool_calls.length ? renderTimeline({ transcript: liveTranscript(a) }, null) : '<p class="muted">Waiting for the first turn…</p>'}
+      ${a.events.length || a.tool_calls.length || a.llm_calls?.length ? renderTimeline({ transcript: liveTranscript(a), llm_calls: a.llm_calls }, null) : '<p class="muted">Waiting for the first turn…</p>'}
     </div>
   </details>`;
 }
@@ -2165,6 +2308,9 @@ function initLive(path, seq) {
     const body = JSON.stringify(d.attempts) + d.stage + d.notes.join();
     if (body !== lastBody) {
       lastBody = body;
+      // keep opened LLM prompts open (and loaded) across refreshes
+      const openLlm = [...box.querySelectorAll('details.llm-detail[open]')]
+        .map(det => [det.closest('.llm-call').dataset.llmId, det.querySelector('.llm-body').innerHTML, det.dataset.loaded]);
       box.innerHTML = `
       <div class="card table-card">
         <div class="card-head"><h3>Live</h3><span class="badge live">● ${d.stage === 'scoring' ? 'scoring' : 'running'}</span>
@@ -2177,6 +2323,12 @@ function initLive(path, seq) {
           return liveAttemptHTML(path, a, open);
         }).join('') : '<p class="muted live-meta">No trial has started yet.</p>'}
       </div>`;
+      for (const [id, html, loaded] of openLlm) {
+        const det = document.getElementById('llm-' + id)?.querySelector('details.llm-detail');
+        if (!det) continue;
+        if (loaded) { det.dataset.loaded = loaded; const b = det.querySelector('.llm-body'); b.innerHTML = html; b.classList.remove('muted'); }
+        det.open = true;
+      }
     }
     const upd = document.getElementById('liveUpdated');
     if (upd) upd.textContent = 'updated ' + new Date(d.now * 1000).toLocaleTimeString();
@@ -2603,12 +2755,13 @@ const fmtClock = s => {
 // conversation.json's turns and tool_log.json's calls are merged by time.
 function renderTimeline(d, align) {
   let n = 0;
-  const items = d.transcript ? d.transcript.map(x => x.kind === 'turn' ? { ...x, i: n++ } : x) : [
+  let items = d.transcript ? d.transcript.map(x => x.kind === 'turn' ? { ...x, i: n++ } : x) : [
     ...(d.conversation || []).map((t, i) => ({ kind: 'turn', speaker: t.speaker, text: t.text, timestamp: t.timestamp,
       label: `turn ${t.turn_index ?? ''}`, span: align?.spans[t.turn_index], i })),
     ...(d.tool_log || []).map((c, i) => ({ ...c, kind: 'tool', log_index: i })),
   // stable sort; items without a timestamp keep their original relative position at the end
   ].sort((a, b) => (a.timestamp ?? Infinity) - (b.timestamp ?? Infinity));
+  items = mergeLlmCalls(items, d.llm_calls);
   if (!items.length) return '<p class="muted">No conversation.json</p>';
   const t0 = items.reduce((m, x) => x.timestamp != null && x.timestamp < m ? x.timestamp : m, Infinity);
   const fmtT = ts => ts == null || t0 === Infinity ? '' : '+' + (ts - t0).toFixed(1) + 's';
@@ -2629,6 +2782,7 @@ function renderTimeline(d, align) {
   const exitBadge = x => x.exit ? ` <span class="badge fail" title="${esc(x.exit.message)}">exit: ${esc(x.exit.type)}</span>` : '';
   let lastNote = null;
   return items.map(it => {
+    if (it.kind === 'llm') return llmCallHTML(it, atTs(it, 'when the platform sent the LLM request'));
     if (it.kind === 'turn') {
       // an agent message sent for a reason other than a plain reply (duplicate_tool_call, block, …):
       // the hand-off just before it usually says why
@@ -3672,6 +3826,7 @@ function taskPanelHTML(d) {
 }
 
 /* ---------- scenario detail ---------- */
+const LLM_KEY = 'viewer_transcript_llm';  // '0' while this reader hides the LLM calls in the transcript
 const HOPS_KEY = 'viewer_transcript_hops';  // '1' while this reader wants records.json's internal hand-offs shown
 const _runCache = {};
 async function getRun(runPath) {
@@ -3712,6 +3867,7 @@ async function renderScenario(path) {
   const turnCount = d.transcript ? d.transcript.filter(x => x.kind === 'turn').length : d.conversation?.length;
   const toolCount = d.transcript ? d.transcript.filter(x => x.kind === 'tool').length : d.tool_log?.length || 0;
   const hopsOn = (() => { try { return localStorage.getItem(HOPS_KEY) === '1'; } catch (e) { return false; } })();
+  const llmOn = (() => { try { return localStorage.getItem(LLM_KEY) !== '0'; } catch (e) { return true; } })();
   // a Talkdesk scenario has both files: its transcript can be compared with conversation.json
   const canDiff = !!d.transcript && d.conversation?.length > 0;
   const diffOn = canDiff && (() => { try { return localStorage.getItem(TD_VIEW_KEY) === 'diff'; } catch (e) { return false; } })();
@@ -3748,7 +3904,9 @@ async function renderScenario(path) {
       <audio controls preload="none" src="${dataHref(`${path}/${n}.wav`)}"></audio></div>`).join('')}
   </div></div>` : ''}
 
-  <div class="card${hopsOn ? ' show-hops' : ''}${diffOn ? ' diff-mode' : ''}" id="transcript">
+  ${llmCardHTML(d.llm_calls, d.transcript?.[0]?.timestamp ?? d.conversation?.[0]?.timestamp ?? d.llm_calls?.[0]?.t)}
+
+  <div class="card${hopsOn ? ' show-hops' : ''}${diffOn ? ' diff-mode' : ''}${llmOn ? ' show-llm' : ''}" id="transcript">
     <div class="report-head transcript-head">
       <h3>Transcript
         ${turnCount != null ? `<span class="muted tr-main" style="font-weight:400">(${turnCount} ${d.transcript ? 'messages' : 'turns'} · ${toolCount} tool calls)</span>` : ''}</h3>
@@ -3758,6 +3916,8 @@ async function renderScenario(path) {
       </div>` : ''}
       ${d.transcript?.some(x => x.kind === 'note') ? `<label class="hop-toggle tr-main" title="records.json 里 Agent 内部各部分（DISPATCH、COORDINATOR、ACTION_AGENT、RESPOND…）之间的转交与回复">
         <input type="checkbox" id="hopToggle"${hopsOn ? ' checked' : ''}> 内部流转</label>` : ''}
+      ${d.llm_calls?.length ? `<label class="hop-toggle tr-main" title="本地 LLM 代理记录的每次模型调用：prompt、时延、token">
+        <input type="checkbox" id="llmToggle"${llmOn ? ' checked' : ''}> LLM 调用 (${d.llm_calls.length})</label>` : ''}
       ${turnCount ? `<span class="muted tr-main" id="trStatus" style="font-size:12px" aria-live="polite"></span>
       <button class="navbtn tr-main" id="trBtn" type="button">中文翻译</button>` : ''}
     </div>
@@ -3793,6 +3953,11 @@ async function renderScenario(path) {
     document.getElementById('transcript').classList.toggle('show-hops', e.target.checked);
     try { localStorage.setItem(HOPS_KEY, e.target.checked ? '1' : ''); } catch (err) { /* private mode */ }
   });
+  document.getElementById('llmToggle')?.addEventListener('change', e => {
+    document.getElementById('transcript').classList.toggle('show-llm', e.target.checked);
+    try { localStorage.setItem(LLM_KEY, e.target.checked ? '1' : '0'); } catch (err) { /* private mode */ }
+  });
+  initLlmCard();
   if (align) initAudioSync();
   initTranscriptView(path, align);
 
