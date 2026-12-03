@@ -864,6 +864,9 @@
   .actions-row .navbtn { padding-block: 6px; }  /* 32px, the height of the .btn beside it */
   .notice { font-size: 12.5px; padding: 9px 12px; margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--fg-soft); }
   .notice.warn { border-color: rgba(245, 158, 11, .5); background: rgba(245, 158, 11, .09); }
+  .local-plat .notice { margin-top: 0; line-height: 1.55; }
+  .local-plat .notice > div + div { margin-top: 3px; }
+  .local-plat .navbtn { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
   .notice code, .cmdline { font-family: var(--mono); }
   .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--faint); vertical-align: middle; }
   .status-dot.running { background: var(--link); animation: pulse 1.2s ease-in-out infinite; }
@@ -4821,6 +4824,10 @@ $main.addEventListener('focusout', async e => {
 // Talkdesk Autopilot lives on one platform per agent: API, websocket and OAuth hosts differ, and
 // each platform has its own OAuth client file (kept in talk-bench-talkdesk/) and account id.
 // talk-bench-talkdesk/.env holds the QA credentials, so QA can fall back to it and STG cannot.
+// "Local" is ai-agent-system's Quarkus dev server on this Mac: no OAuth client — the viewer hands
+// talkdesk_agent the local JWT (TALKDESK_BEARER_TOKEN_FILE, see _agent_env in app/main.py), and the MCP
+// server runs on localhost without a tunnel, since the platform calling it is on the same Mac.
+const LOCAL_ACCOUNT_ID = '5dc58c5bb6585e00013fa301';  // make_jwt.py's default account (the README's local account)
 const TALKDESK_PLATFORMS = {
   qa: { label: 'QA', api: 'https://api.talkdeskqa.com', ws: 'wss://ai-agent-platform.meza.talkdeskqa.com',
         token: 'https://virtualagent.talkdeskqaid.com/oauth/token', oauth: 'oauthclient-qa.json',
@@ -4828,30 +4835,40 @@ const TALKDESK_PLATFORMS = {
   stg: { label: 'STG', api: 'https://api.talkdeskstg.com', ws: 'wss://ai-agent-platform.meza.talkdeskstg.com',
          token: 'https://virtualagent.talkdeskstgid.com/oauth/token', oauth: 'oauthclient-stg.json',
          account: 'account_id: "<stg account id>"   # required: .env only holds the QA account' },
+  local: { label: 'Local', local: true, api: 'http://localhost:8080', ws: 'ws://localhost:8080' },
 };
 
 function talkdeskPresets(plat) {
   const P = TALKDESK_PLATFORMS[plat];
-  const auth = `    # auth on ${P.label}: oauth_path is read relative to talk-bench-talkdesk/ (create the client on
+  const auth = P.local ? `    # auth: the local platform checks its own JWT, not an OAuth client. The viewer passes
+    # ~/.ai-agent-system-local-jwt/token.jwt as TALKDESK_BEARER_TOKEN_FILE (and signs a new one
+    # with make_jwt.py when it expires); account_id is that token's account
+    account_id: "${LOCAL_ACCOUNT_ID}"
+` : `    # auth on ${P.label}: oauth_path is read relative to talk-bench-talkdesk/ (create the client on
     # that platform's virtualagent "OAuth clients" page if the file is missing)
     oauth_path: ${P.oauth}
     token_url: "${P.token}"
     ${P.account}
 `;
+  const where = P.local ? 'the AI Agent Platform running on this Mac (ai-agent-system, localhost:8080)' : P.label;
+  const mcpStart = P.local ? `#   uv run talkdesk-mcp-server --source <source> --domain <domain> --port 3030
+# (no --ngrok: the platform calling it runs on this Mac too)` : '#   uv run talkdesk-mcp-server --source <source> --domain <domain> --ngrok';
+  const mcpUrl = P.local ? 'http://localhost:3030' : 'https://<your-tunnel>.ngrok-free.dev';
+  const sysHint = P.local ? 'agent_system_id of an agent system on the local platform' : `agent_system_id of your ${P.label} agent`;
   return [
     { id: `talkdesk-${plat}`, label: `Talkdesk Autopilot · ${P.label} (voice)`, modality: 'voice', module: 'talkdesk_agent.agent.TalkdeskAgent',
-      yaml: `# Talkdesk Autopilot on ${P.label}. talkdesk_agent lives in the talk-bench-talkdesk workspace, so this
+      yaml: `# Talkdesk Autopilot on ${where}. talkdesk_agent lives in the talk-bench-talkdesk workspace, so this
 # test runs there. Needs the MCP tool server, started from talk-bench-talkdesk/:
-#   uv run talkdesk-mcp-server --source <source> --domain <domain> --ngrok
+${mcpStart}
 agent:
   name: my-talkdesk-autopilot-${plat}
   module: talkdesk_agent.agent.TalkdeskAgent
   mcp:
-    server_url: "https://<your-tunnel>.ngrok-free.dev"
+    server_url: "${mcpUrl}"
     identity_transport:
       type: platform_interaction_id
   params:
-    agent_system_id: "<agent_system_id of your ${P.label} agent>"
+    agent_system_id: "<${sysHint}>"
     api_base_url: "${P.api}"
     ws_base_url: "${P.ws}"
     connect_timeout_s: 30.0
@@ -4865,18 +4882,18 @@ agent:
     grace_period_s: 0.5
 ${auth}` },
     { id: `talkdesk-text-${plat}`, label: `Talkdesk Autopilot · ${P.label} (text)`, modality: 'text', module: 'talkdesk_agent.text_agent.TalkdeskTextAgent',
-      yaml: `# Talkdesk Autopilot on ${P.label}, text channel. Runs in the talk-bench-talkdesk checkout.
+      yaml: `# Talkdesk Autopilot on ${where}, text channel. Runs in the talk-bench-talkdesk checkout.
 # Needs the MCP tool server, started from talk-bench-talkdesk/:
-#   uv run talkdesk-mcp-server --source <source> --domain <domain> --ngrok
+${mcpStart}
 agent:
   name: my-talkdesk-text-agent-${plat}
   module: talkdesk_agent.text_agent.TalkdeskTextAgent
   mcp:
-    server_url: "https://<your-tunnel>.ngrok-free.dev"
+    server_url: "${mcpUrl}"
     identity_transport:
       type: platform_interaction_id
   params:
-    agent_system_id: "<agent_system_id of your ${P.label} agent>"
+    agent_system_id: "<${sysHint}>"
     api_base_url: "${P.api}"
     ws_base_url: "${P.ws}"
     connect_timeout_s: 30.0
@@ -4886,7 +4903,7 @@ ${auth}` },
   ];
 }
 
-const AGENT_PRESETS = [  // first row: Gemini Live and the four Talkdesk presets
+const AGENT_PRESETS = [  // Gemini Live, then the Talkdesk presets (QA, STG, Local)
   { id: 'gemini-live', label: 'Gemini Live', modality: 'voice', module: 'voice_agent.gemini_live.GeminiLiveAgent',
     yaml: `agent:
   name: my-gemini-live
@@ -4903,6 +4920,7 @@ const AGENT_PRESETS = [  // first row: Gemini Live and the four Talkdesk presets
 ` },
   ...talkdeskPresets('qa'),
   ...talkdeskPresets('stg'),
+  ...talkdeskPresets('local'),
   { id: 'openai-realtime', label: 'OpenAI Realtime', modality: 'voice', module: 'voice_agent.openai_realtime.OpenAIRealtimeAgent',
     yaml: `agent:
   name: my-openai-realtime
@@ -4997,6 +5015,7 @@ const testState = {
   catalogKey: '',
   picked: new Set(),   // scenario ids chosen for --scenario-ids (empty = the whole split)
   azure: { status: 'idle', data: null, error: '' },  // /api/test/azure_models, for the cascaded agent's LLM picker
+  local: { status: 'idle', data: null, error: '', mcpStarting: null },  // /api/test/local_platform, for a Talkdesk agent on the local platform
   schedules: [],       // /api/test/schedules: tests waiting for their start time
   editingSchedule: null,  // id of the schedule the editor and schedule form were filled from
   resumable: [],       // /api/test/resumable: runs (checkouts, and the archive's from this page) with scenarios left for --resume
@@ -5093,10 +5112,15 @@ const COMPACT_AGENTS = [  // matched by the agent module's prefix
   { kind: 'gemini', prefix: 'voice_agent.gemini_live.', fields: [] },
   { kind: 'openai', prefix: 'voice_agent.openai_realtime.', fields: [] },
 ];
+// a Talkdesk agent whose api_base_url is on this Mac: the local AI Agent Platform. Its agent system
+// is picked from the ones that platform holds, and a status block shows what the test needs there
+const LOCAL_TALKDESK = { kind: 'talkdesk-local', prefix: 'talkdesk_agent.', fields: ['agent_system_id', 'server_url'], local: true };
+const isLocalUrl = u => { try { return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(u).hostname); } catch { return false; } };
 // by the first uncommented module: line — a wrapper's, not the agent it wraps
 function compactAgent(text) {
   const m = (text || '').match(/^[ \t]*module:[ \t]*["']?([\w.]+)/m);
-  return m && COMPACT_AGENTS.find(c => m[1].startsWith(c.prefix)) || null;
+  const c = m && COMPACT_AGENTS.find(c => m[1].startsWith(c.prefix)) || null;
+  return c?.kind === 'talkdesk' && isLocalUrl(yamlValue(text, 'api_base_url')) ? LOCAL_TALKDESK : c;
 }
 // a value presets and samples leave for the user to replace
 const isHole = v => /<[^<>]+>/.test(v) || /^(PLACEHOLDER|agent_x+)$/i.test(v);
@@ -5195,7 +5219,14 @@ function renderQuickFields() {
   const c = compactAgent(el.value);
   if (box.dataset.kind !== (c?.kind || '')) {  // rebuilt only when the kind changes, so a field keeps its focus
     box.dataset.kind = c?.kind || '';
-    box.innerHTML = (c?.fields || []).map(key => { const f = QUICK_FIELDS[key]; return f.azure ? `
+    box.innerHTML = (c?.local ? '<div class="field wide local-plat" id="localPlat" aria-live="polite"></div>' : '')
+      + (c?.fields || []).map(key => { const f = QUICK_FIELDS[key]; return c?.local && key === 'agent_system_id' ? `
+      <div class="field">
+        <label for="quick-${key}">Local agent system — <span class="mono">${f.path}</span></label>
+        <div class="paste-row"><select id="quick-${key}" data-quick-key="${key}" data-local-system></select>
+          <button class="navbtn" type="button" data-local-refresh title="Ask the local platform again">Recheck</button></div>
+        <span class="help" id="quickHelp-${key}"></span>
+      </div>` : f.azure ? `
       <div class="field">
         <label for="quick-${key}">${f.label} — <span class="mono">${f.path}</span></label>
         <div class="paste-row"><select id="quick-${key}" data-quick-key="${key}"></select>
@@ -5212,9 +5243,11 @@ function renderQuickFields() {
   document.getElementById('yamlBox').hidden = !testState.showYaml;
   const toggle = document.getElementById('yamlToggle');
   toggle.textContent = testState.showYaml ? 'Hide YAML' : 'Edit full YAML';
+  if (c?.local) renderLocalStatus();
   for (const key of c?.fields || []) {
     const input = document.getElementById(`quick-${key}`);
     if (QUICK_FIELDS[key].azure) { renderAzureSelect(input, yamlValue(el.value, key)); continue; }
+    if (input.dataset.localSystem !== undefined) { renderLocalSelect(input, yamlValue(el.value, key)); continue; }
     if (document.activeElement === input) continue;  // don't rewrite what is being typed
     const v = yamlValue(el.value, key);
     input.value = isHole(v) ? '' : v;
@@ -5272,6 +5305,146 @@ function renderAzureSelect(select, current) {
         + ` · checked ${new Date(az.data.checked_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
         + (az.data.skipped?.length ? ` · not chat models: ${az.data.skipped.join(', ')}` : '');
   }
+}
+
+/* The local AI Agent Platform (ai-agent-system on this Mac, /api/test/local_platform): whether it is up,
+   the JWT the viewer passes talkdesk_agent, the LLM proxy that records its model calls, its agent
+   systems (the picker) and whether the MCP server the YAML names is serving. Picking a system also
+   writes its account (the token's) and, when its tools call one MCP server, that server's URL. */
+async function loadLocalPlatform(refresh = false) {
+  const lp = testState.local;
+  if (lp.status === 'loading') return;
+  lp.status = 'loading';
+  renderQuickFields();
+  const mcp = yamlValue(document.getElementById('agentYaml')?.value || '', 'server_url');
+  try {
+    const q = new URLSearchParams({ ...(refresh ? { refresh: 1 } : {}), ...(mcp && !isHole(mcp) ? { mcp } : {}) });
+    const r = await fetch(`/api/test/local_platform?${q}`), body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail ? apiDetail(body) : `HTTP ${r.status}`);
+    lp.data = body;
+    lp.status = 'ok';
+  } catch (e) {
+    lp.status = 'err';
+    lp.error = e.message;
+  }
+  renderQuickFields();
+}
+
+function renderLocalSelect(select, current) {
+  const lp = testState.local, help = document.getElementById(`quickHelp-${select.dataset.quickKey}`);
+  if (lp.status === 'idle') { loadLocalPlatform(); return; }
+  const systems = lp.data?.agent_systems || [];
+  const opts = [];
+  if (!current || isHole(current)) opts.push('<option value="">pick an agent system…</option>');
+  else if (!systems.some(x => x.id === current)) {
+    opts.push(`<option value="${esc(current)}">${esc(current)}${lp.status === 'ok' ? ' (from the YAML, not on the local platform)' : ''}</option>`);
+  }
+  for (const x of systems) {
+    opts.push(`<option value="${esc(x.id)}">${esc(x.name || x.id)} · v${esc(String(x.version ?? '?'))} ${esc((x.status || '').toLowerCase())}${x.model ? ` · ${esc(x.model)}` : ''}</option>`);
+  }
+  const html = opts.join('');
+  if (select.dataset.html !== html) { select.innerHTML = html; select.dataset.html = html; }
+  select.value = isHole(current) ? '' : current;
+  select.disabled = lp.status === 'loading';
+  document.querySelector('[data-local-refresh]').disabled = lp.status === 'loading';
+  if (help) {
+    const x = systems.find(x => x.id === current);
+    help.style.color = lp.status === 'err' || lp.data?.error ? 'var(--fail)' : '';
+    help.textContent = lp.status === 'loading' ? 'Asking the local platform…'
+      : lp.status === 'err' ? `Couldn't ask the viewer: ${lp.error}`
+      : lp.data?.error ? lp.data.error
+      : x ? `${x.id}${x.description ? ' — ' + x.description : ''}`
+      : `${systems.length} agent system${systems.length === 1 ? '' : 's'} on ${lp.data?.api || 'the local platform'}`;
+  }
+}
+
+function renderLocalStatus() {
+  const box = document.getElementById('localPlat');
+  if (!box) return;
+  const lp = testState.local, d = lp.data;
+  if (!d) { box.innerHTML = `<div class="notice">${lp.status === 'err' ? '⚠ ' + esc(lp.error) : 'Checking the local AI Agent Platform…'}</div>`; return; }
+  const dot = ok => `<span class="status-dot ${ok === true ? 'done' : ok === false ? 'error' : ''}"></span>`;
+  const rows = [];
+  rows.push(`${dot(d.up)}Platform <span class="mono">${esc(d.api)}</span> — ${d.up ? `up (${d.health_ms} ms)`
+    : `not answering. Start it in <span class="mono">~/GitHub/ai-agent-system</span>: <code>mvn compile quarkus:dev -pl virtual-agent-fulfillment-server-quarkus</code>`}`);
+  const t = d.token || {};
+  const until = t.exp ? fmtBJ(t.exp * 1000, 16) : '';
+  rows.push(`${dot(t.exists && !t.expired ? true : t.renewable ? null : false)}Auth — local JWT <span class="mono">${esc(t.file || '')}</span>`
+    + (!t.exists ? ' not found: sign one with make_jwt.py, or set VIEWER_LOCAL_AGENT_TOKEN_FILE in the viewer .env'
+      : `, account <span class="mono">${esc(t.aid || '?')}</span>, ${t.expired ? '<b>expired</b>' : 'valid'}${until ? ` ${t.expired ? 'at' : 'until'} ${esc(until)}` : ''}`
+        + (t.renewable ? (t.expiring ? ' — a new one is signed when the test starts' : '') + ' <button class="navbtn" type="button" data-local-renew>Sign a new one</button>' : ''))
+    + (t.aid && yamlValue(document.getElementById('agentYaml').value, 'account_id') && yamlValue(document.getElementById('agentYaml').value, 'account_id') !== t.aid
+      ? ` <span style="color:var(--fail)">≠ the YAML's account_id</span>` : ''));
+  rows.push(`${dot(d.proxy?.up)}LLM proxy <span class="mono">${esc(d.proxy?.url || '')}</span> — ${d.proxy?.up
+    ? 'listening: the platform\'s model calls are recorded per trial (if its OPENAI_API_BASE points here)'
+    : 'not listening: the run works, but its trials get no LLM calls card. Start <code>uv run --script tools/llm_proxy.py --upstream https://&lt;resource&gt;.openai.azure.com --port 8399</code>'}`);
+  const mcpUrl = yamlValue(document.getElementById('agentYaml').value, 'server_url').replace(/\/+$/, '');
+  const m = (d.mcp || []).find(x => x.url === mcpUrl);
+  const domain = document.getElementById('sDomain')?.value, source = document.getElementById('sSource')?.value;
+  if (!mcpUrl || isHole(mcpUrl)) rows.push(`${dot(false)}MCP server — not set in the YAML`);
+  else if (m && m.local === false) rows.push(`${dot(null)}MCP server <span class="mono">${esc(mcpUrl)}</span> — not on this Mac, not checked`);
+  else if (m?.ok) {
+    const off = m.domain && domain && (m.domain !== domain || (m.source && m.source !== source));
+    rows.push(`${dot(!off)}MCP server <span class="mono">${esc(mcpUrl)}</span> — serving <span class="mono">${esc(m.name || '?')}</span>`
+      + (off ? ` <span style="color:var(--fail)">but the test is ${esc(source)} / ${esc(domain)}</span>`
+        + ` <button class="navbtn" type="button" data-local-use-domain="${esc(m.source || source)}|${esc(m.domain)}">Test ${esc(m.domain)}</button>` : ''));
+  } else {
+    const port = (() => { try { return Number(new URL(mcpUrl).port) || null; } catch { return null; } })();
+    const starting = lp.mcpStarting && lp.mcpStarting.url === mcpUrl;
+    rows.push(`${dot(false)}MCP server <span class="mono">${esc(mcpUrl)}</span> — ${starting ? 'starting…' : `not answering${m?.error ? ` (${esc(m.error)})` : ''}`}`
+      + (!starting && port && domain ? ` <button class="navbtn" type="button" data-local-mcp-start="${port}">Start it: ${esc(source)} / ${esc(domain)} on :${port}</button>` : ''));
+  }
+  const sys = (d.agent_systems || []).find(x => x.id === yamlValue(document.getElementById('agentYaml').value, 'agent_system_id'));
+  if (sys && sys.mcp_urls.length && mcpUrl && !sys.mcp_urls.includes(mcpUrl)) {
+    rows.push(`${dot(false)}<span style="color:var(--fail)">${esc(sys.name)}'s tools call ${sys.mcp_urls.map(u => `<span class="mono">${esc(u)}</span>`).join(', ')}, not the YAML's MCP server</span>`);
+  }
+  box.innerHTML = `<div class="notice local-rows">${rows.map(r => `<div>${r}</div>`).join('')}
+    <div class="muted" style="margin-top:4px">Checked ${new Date(d.checked_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · the test runs in talk-bench-talkdesk with the viewer's local JWT</div></div>`;
+}
+
+// a local agent system picked: its id, the token's account, and the MCP server its tools call
+function pickLocalSystem(id) {
+  const el = document.getElementById('agentYaml'), d = testState.local.data;
+  const x = (d?.agent_systems || []).find(s => s.id === id);
+  let text = el.value;
+  for (const [key, value] of [['agent_system_id', id], ['account_id', d?.token?.aid], ['server_url', x?.mcp_urls.length === 1 ? x.mcp_urls[0] : null]]) {
+    if (!value) continue;
+    const next = yamlSetValue(text, key, value);
+    if (next != null) text = next;
+  }
+  if (text !== el.value) { el.value = text; parseAgentYaml(); }
+  renderQuickFields();
+  if (x) setAgentStatus(`local agent system “${x.name}” picked${x.mcp_urls.length === 1 ? ` · MCP server ${x.mcp_urls[0]}` : ''}`);
+  loadLocalPlatform();  // probe the MCP server it now names
+}
+
+async function startLocalMcp(port) {
+  const lp = testState.local, url = yamlValue(document.getElementById('agentYaml').value, 'server_url').replace(/\/+$/, '');
+  const v = id => document.getElementById(id)?.value || '';
+  lp.mcpStarting = { url };
+  renderLocalStatus();
+  try {
+    await postJSON('/api/talkdesk/mcp', { source: v('sSource'), domain: v('sDomain'), port: Number(port), ngrok: false });
+    setAgentStatus(`starting talkdesk-mcp-server --source ${v('sSource')} --domain ${v('sDomain')} --port ${port} (its log is on the Provision page)`);
+    for (let i = 0; i < 15 && lp.mcpStarting; i++) {  // ~5-10 s for uv + the server to come up
+      await new Promise(r => setTimeout(r, 2000));
+      lp.status = 'ok';
+      await loadLocalPlatform();
+      if ((lp.data?.mcp || []).some(m => m.url === url && m.ok)) break;
+    }
+  } catch (e) {
+    setAgentStatus('⚠ ' + e.message);
+  }
+  lp.mcpStarting = null;
+  renderQuickFields();
+}
+
+async function renewLocalToken() {
+  try {
+    const t = await postJSON('/api/test/local_platform/renew_token', {});
+    setAgentStatus(`signed a new local JWT, valid until ${fmtBJ(t.exp * 1000, 16)}`);
+  } catch (e) { setAgentStatus('⚠ ' + e.message); }
+  loadLocalPlatform(true);
 }
 
 // a field edited: write it into the YAML. Emptying server_url drops the mcp block, but only once the
@@ -6089,6 +6262,17 @@ async function renderTest(params) {
     const paste = e.target.closest('[data-quick-paste]');
     if (paste) { quickPaste(paste.dataset.quickPaste); return; }
     if (e.target.closest('[data-azure-refresh]')) { loadAzureModels(true); return; }
+    if (e.target.closest('[data-local-refresh]')) { loadLocalPlatform(true); return; }
+    if (e.target.closest('[data-local-renew]')) { renewLocalToken(); return; }
+    const useDomain = e.target.closest('[data-local-use-domain]');
+    if (useDomain) {
+      const [source, domain] = useDomain.dataset.localUseDomain.split('|');
+      applySettings({ source, domain });
+      renderLocalStatus();
+      return;
+    }
+    const mcpStart = e.target.closest('[data-local-mcp-start]');
+    if (mcpStart) { mcpStart.disabled = true; startLocalMcp(mcpStart.dataset.localMcpStart); return; }
     if (e.target.closest('#yamlToggle, [data-yaml-open]')) {
       testState.showYaml = !!e.target.closest('[data-yaml-open]') || !testState.showYaml;
       renderQuickFields();
@@ -6097,7 +6281,7 @@ async function renderTest(params) {
     }
   });
   agentCard.addEventListener('input', e => {
-    if (e.target.dataset.quickKey) quickApply(e.target.dataset.quickKey, e.target.value, false);
+    if (e.target.dataset.quickKey && e.target.dataset.localSystem === undefined) quickApply(e.target.dataset.quickKey, e.target.value, false);
   });
   // ⌘V into a field takes the whole clipboard, reduced to the value (see quickClean)
   agentCard.addEventListener('paste', e => {
@@ -6108,7 +6292,9 @@ async function renderTest(params) {
     quickApply(key, e.target.value, true);
   });
   agentCard.addEventListener('change', async e => {
-    if (e.target.dataset.quickKey) {
+    if (e.target.dataset.localSystem !== undefined) {
+      if (e.target.value) pickLocalSystem(e.target.value);
+    } else if (e.target.dataset.quickKey) {
       quickApply(e.target.dataset.quickKey, e.target.value, true);
     } else if (e.target.id === 'impFile') {
       const f = e.target.files[0];
@@ -6144,6 +6330,7 @@ async function renderTest(params) {
     else if (e.target.id === 'sDomain') refreshSplitOptions();
     else if (e.target.id === 'sSplit') { updateCmdPreview(); loadScenarioCatalog(); }
     else if (e.target.id === 'sUserSim' || e.target.id === 'sComplexity') updateCmdPreview();
+    if (e.target.id === 'sSource' || e.target.id === 'sDomain') renderLocalStatus();  // the MCP server's domain vs the test's
     else if (e.target.matches('#scenList input[type=checkbox]')) {
       e.target.checked ? testState.picked.add(e.target.value) : testState.picked.delete(e.target.value);
       renderScenarioList();

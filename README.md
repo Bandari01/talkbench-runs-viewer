@@ -177,6 +177,20 @@ that server running with the same `--source` / `--domain` — start it on the **
 hand (the Talkdesk presets' YAML comments show the command; the line under the editor says "tools via
 MCP" when the YAML has an `mcp.server_url`).
 
+**Local AI Agent Platform.** The *Talkdesk Autopilot · Local* presets run the Talkdesk agent
+against `ai-agent-system` running on this Mac (its Quarkus dev server, `localhost:8080`) instead of
+QA/STG: `api_base_url` / `ws_base_url` point there and the MCP server runs on localhost with no
+ngrok tunnel. The local platform checks its own JWT rather than an OAuth client, so for any
+`talkdesk_agent` test (or resume) whose `api_base_url` is localhost the viewer sets
+`TALKDESK_BEARER_TOKEN_FILE` to `~/.ai-agent-system-local-jwt/token.jwt` and signs a new token with
+the `make_jwt.py` next to it when it is about to expire; `account_id` is that token's account.
+The page shows whether the platform is up, the token, whether the LLM proxy (`tools/llm_proxy.py`,
+`:8399`) is listening, and whether the MCP server the YAML names is serving the test's domain (with
+a button to start it, or to switch the test to the domain it serves). The agent system is picked
+from the ones the local platform holds; picking one also fills in the MCP server its tools call.
+A test refuses to start while the platform does not answer. Override the defaults with
+`VIEWER_LOCAL_AGENT_API`, `VIEWER_LOCAL_AGENT_TOKEN_FILE` and `VIEWER_LOCAL_LLM_PROXY` in the viewer's `.env`.
+
 ### Scheduled tests
 
 **Schedule…** next to *Start test* saves the editor's test (agent YAML, source / domain / split,

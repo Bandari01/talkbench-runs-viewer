@@ -3793,6 +3793,212 @@ def api_test_azure_models(refresh: bool = Query(False)):
         return result
 
 
+# ---- the local AI Agent Platform (ai-agent-system's Quarkus dev server) ----
+#
+# talkdesk_agent talks to a locally deployed platform exactly as to QA/STG — api_base_url /
+# ws_base_url point at it — but authenticates with a local JWT instead of an OAuth client: the dev
+# profile verifies tokens against a key pair of its own (ai-agent-system .env, _DEV_MP_JWT_VERIFY_*),
+# and talkdesk_agent reads a ready token from TALKDESK_BEARER_TOKEN_FILE. A YAML can't set an
+# environment variable, so a test whose talkdesk_agent api_base_url is on this Mac gets it from here.
+# The token file sits next to the make_jwt.py that signs it; an expired token is signed again.
+LOCAL_AGENT_API = (os.environ.get("VIEWER_LOCAL_AGENT_API") or "http://localhost:8080").rstrip("/")
+LOCAL_AGENT_TOKEN_FILE = Path(os.environ.get("VIEWER_LOCAL_AGENT_TOKEN_FILE") or "~/.ai-agent-system-local-jwt/token.jwt").expanduser()
+LOCAL_LLM_PROXY = (os.environ.get("VIEWER_LOCAL_LLM_PROXY") or "http://localhost:8399").rstrip("/")
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_LOCAL_TOKEN_MARGIN_S = 3600  # sign a new token when the current one has less than this left
+_local_token_lock = threading.Lock()
+_local_status_cache: dict[str, Any] = {}
+
+
+def _is_local_platform(agent: dict[str, Any] | None) -> bool:
+    """A talkdesk_agent config whose REST base is on this Mac."""
+    if not isinstance(agent, dict) or not str(agent.get("module") or "").startswith("talkdesk_agent."):
+        return False
+    url = str((agent.get("params") or {}).get("api_base_url") or "")
+    return (urlsplit(url).hostname or "") in _LOCAL_HOSTS
+
+
+def _jwt_claims(token: str) -> dict[str, Any]:
+    """The payload of a JWT, unverified (only to read aid / exp)."""
+    import base64
+    try:
+        part = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (IndexError, ValueError):
+        return {}
+
+
+def _local_token_info() -> dict[str, Any]:
+    f = LOCAL_AGENT_TOKEN_FILE
+    signer = f.parent / "make_jwt.py"
+    info: dict[str, Any] = {"file": str(f), "exists": f.is_file(), "renewable": signer.is_file() and (f.parent / "private.pem").is_file()}
+    if info["exists"]:
+        claims = _jwt_claims(f.read_text().strip())
+        exp = claims.get("exp")
+        info.update(aid=claims.get("aid") or claims.get("sub"), iss=claims.get("iss"),
+                    exp=exp if isinstance(exp, (int, float)) else None)
+        info["expired"] = info["exp"] is not None and info["exp"] < time.time()
+        info["expiring"] = info["exp"] is not None and info["exp"] < time.time() + _LOCAL_TOKEN_MARGIN_S
+    return info
+
+
+def _renew_local_token() -> dict[str, Any]:
+    """Sign a new token with make_jwt.py (the account of the old one) and write it in place."""
+    f = LOCAL_AGENT_TOKEN_FILE
+    signer = f.parent / "make_jwt.py"
+    if not signer.is_file():
+        raise HTTPException(status_code=404, detail=f"no {signer} to sign a new local token with")
+    aid = _local_token_info().get("aid")
+    args = [str(signer), *([str(aid)] if aid else [])]
+    # a Python that has PyJWT + cryptography: the talk-bench-talkdesk venv, else uv's cache, else PyPI
+    pythons = [[str(r / ".venv" / "bin" / "python")] for r in [_settings_projects().get(TALKDESK_PROJECT)] if r]
+    uv = _uv_bin()
+    if uv:
+        pythons += [[uv, "run", "--offline", "--no-project", "--with", "pyjwt[crypto]", "python"],
+                    [uv, "run", "--no-project", "--with", "pyjwt[crypto]", "python"]]
+    token, tail = "", "no Python with PyJWT found"
+    for py in pythons:
+        if not Path(py[0]).is_file():
+            continue
+        try:
+            proc = subprocess.run([*py, *args], cwd=f.parent, capture_output=True, text=True, timeout=90, env=_child_env())
+        except subprocess.TimeoutExpired:
+            tail = "make_jwt.py took over 90 s"
+            continue
+        out = (proc.stdout or "").strip().splitlines()
+        if proc.returncode == 0 and out and out[-1].count(".") == 2:
+            token = out[-1]
+            break
+        tail = "\n".join((proc.stderr or proc.stdout or "").strip().splitlines()[-6:]) or f"exit {proc.returncode}"
+    if not token:
+        raise HTTPException(status_code=500, detail=f"make_jwt.py failed: {tail}")
+    token = [token]
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(token[0] + "\n")
+    tmp.chmod(0o600)
+    tmp.replace(f)
+    _local_status_cache.clear()
+    return _local_token_info()
+
+
+def _ensure_local_token() -> Path:
+    """The token file a local-platform test gets, signed again first when it is about to expire."""
+    with _local_token_lock:
+        info = _local_token_info()
+        if not info["exists"]:
+            raise HTTPException(status_code=400, detail=(
+                f"no local platform token at {info['file']} — sign one (make_jwt.py) or set VIEWER_LOCAL_AGENT_TOKEN_FILE"))
+        if info.get("expiring"):
+            if not info["renewable"]:
+                raise HTTPException(status_code=400, detail=f"the local platform token in {info['file']} has expired and there is no make_jwt.py next to it")
+            _renew_local_token()
+    return LOCAL_AGENT_TOKEN_FILE
+
+
+def _agent_env(agent: dict[str, Any] | None) -> dict[str, str]:
+    """Extra environment a test's agent needs: the local JWT for a local-platform Talkdesk agent."""
+    if not _is_local_platform(agent) or _BASE_ENV.get("TALKDESK_BEARER_TOKEN_FILE"):
+        return {}
+    return {"TALKDESK_BEARER_TOKEN_FILE": str(_ensure_local_token())}
+
+
+def _check_local_platform_up(agent: dict[str, Any]) -> None:
+    api = str((agent.get("params") or {}).get("api_base_url") or LOCAL_AGENT_API).rstrip("/")
+    status, _, _ = _local_get(f"{api}/q/health", 5)
+    if status not in (200, 503):
+        raise HTTPException(status_code=409, detail=(
+            f"the local AI Agent Platform at {api} is not answering — start ai-agent-system "
+            "(mvn compile quarkus:dev -pl virtual-agent-fulfillment-server-quarkus) and try again"))
+
+
+def _local_get(url: str, timeout: float, token: str | None = None) -> tuple[int, Any, float]:
+    """GET a local URL: (status, parsed JSON or None, ms). status 0 = no answer."""
+    headers = {"Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    t0 = time.time()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+            raw, status = resp.read(4 << 20), resp.status
+    except urllib.error.HTTPError as e:
+        return e.code, None, (time.time() - t0) * 1000
+    except Exception:
+        return 0, None, (time.time() - t0) * 1000
+    try:
+        body = json.loads(raw) if raw else None
+    except ValueError:
+        body = None
+    return status, body, (time.time() - t0) * 1000
+
+
+def _tcp_open(url: str, timeout: float) -> tuple[bool, float]:
+    import socket
+    u, t0 = urlsplit(url), time.time()
+    try:
+        with socket.create_connection((u.hostname or "localhost", u.port or 80), timeout=timeout):
+            return True, (time.time() - t0) * 1000
+    except OSError:
+        return False, (time.time() - t0) * 1000
+
+
+def _local_agent_systems(token: str) -> tuple[list[dict[str, Any]], str | None]:
+    """The agent systems of the token's account on the local platform, each with the MCP server
+    URLs its tools call (read from the latest version)."""
+    status, body, _ = _local_get(f"{LOCAL_AGENT_API}/multi-agent/manage/agent-systems/summaries?per_page=100", 10, token)
+    if status != 200 or not isinstance(body, dict):
+        return [], f"listing agent systems: HTTP {status or 'no answer'}" + (" (token rejected)" if status in (401, 403) else "")
+    systems = []
+    for s in (body.get("items") or [])[:60]:
+        sid = s.get("agent_system_id")
+        version = s.get("latest_draft_version") or s.get("latest_published_version") or s.get("system_version")
+        urls: list[str] = []
+        if sid and version:
+            st, detail, _ = _local_get(f"{LOCAL_AGENT_API}/multi-agent/manage/agent-system/{sid}/{version}", 10, token)
+            if st == 200:
+                urls = sorted(set(re.findall(r'"mcp_server_url"\s*:\s*"([^"]+)"', json.dumps(detail))))
+        systems.append({
+            "id": sid, "name": s.get("agent_system_name"), "description": s.get("agent_system_description"),
+            "status": s.get("status"), "version": version, "updated": s.get("updated_utc"),
+            "model": (s.get("model_settings") or {}).get("model"), "mcp_urls": [u.rstrip("/") for u in urls],
+        })
+    return systems, None
+
+
+@app.get("/api/test/local_platform")
+def api_test_local_platform(refresh: bool = Query(False), mcp: str = Query("")):
+    """Whether the local AI Agent Platform can take a test: the server, its token, the LLM proxy,
+    its agent systems (with their MCP URLs), and whether those MCP servers (plus `mcp`) answer."""
+    hit = _local_status_cache.get("v")
+    if not hit or refresh or time.time() - hit["checked_at"] > 15:
+        status, _, ms = _local_get(f"{LOCAL_AGENT_API}/q/health", 5)
+        up = status in (200, 503)  # 503: up, with a dependency (Kafka, Split) reported down
+        token = _local_token_info()
+        systems, error = [], None
+        if up and token["exists"] and not token.get("expired"):
+            systems, error = _local_agent_systems(LOCAL_AGENT_TOKEN_FILE.read_text().strip())
+        p_up, p_ms = _tcp_open(LOCAL_LLM_PROXY, 1.0)  # not a GET: the proxy records every request it forwards
+        hit = {
+            "api": LOCAL_AGENT_API, "ws": re.sub(r"^http", "ws", LOCAL_AGENT_API),
+            "up": up, "health": status, "health_ms": round(ms), "token": token,
+            "agent_systems": systems, "error": error,
+            "proxy": {"url": LOCAL_LLM_PROXY, "up": p_up, "ms": round(p_ms)},
+            "checked_at": time.time(),
+        }
+        _local_status_cache["v"] = hit
+    urls = {u for s in hit["agent_systems"] for u in s["mcp_urls"]} | ({mcp.rstrip("/")} if mcp.strip() else set())
+    mcp_rows = []
+    for url in sorted(urls):
+        local = (urlsplit(url).hostname or "") in _LOCAL_HOSTS
+        mcp_rows.append({"url": url, "local": local, "port": urlsplit(url).port,
+                         **(_mcp_probe(url, 0.8) if local else {"ok": None})})
+    return {**hit, "mcp": mcp_rows}
+
+
+@app.post("/api/test/local_platform/renew_token")
+def api_test_local_renew(request: Request):
+    _require_local(request)
+    with _local_token_lock:
+        return _renew_local_token()
+
+
 # ---- jobs ----
 
 def _job_dir(job_id: str) -> Path:
@@ -3882,16 +4088,17 @@ def _new_job(**fields: Any) -> dict[str, Any]:
     }
 
 
-def _start_job(job: dict[str, Any], cmd: list[str], root: Path) -> None:
+def _start_job(job: dict[str, Any], cmd: list[str], root: Path, extra_env: dict[str, str] | None = None) -> None:
     log_path = _job_dir(job["id"]) / "log.txt"
     with log_path.open("ab") as log:
-        header = f"$ cd {shlex.quote(str(root))} && {shlex.join(cmd)}\n# started {job['created']}\n\n"
+        env_line = "".join(f"# {k}={v}\n" for k, v in (extra_env or {}).items())
+        header = f"$ cd {shlex.quote(str(root))} && {shlex.join(cmd)}\n{env_line}# started {job['created']}\n\n"
         log.write(header.encode())
         log.flush()
         try:
             proc = subprocess.Popen(
                 cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                env=_child_env(), start_new_session=True,  # own process group: cancel kills uv + python
+                env={**_child_env(), **(extra_env or {})}, start_new_session=True,  # own process group: cancel kills uv + python
             )
         except OSError as e:
             raise HTTPException(status_code=500, detail=f"could not start talk-bench: {e}")
@@ -4176,6 +4383,9 @@ def _running_tests() -> int:
 
 def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
     """Start a test _prepare_test checked; fields go into the job record."""
+    extra_env = _agent_env(t["agent"])  # before the lock: may sign a new local token
+    if extra_env:
+        _check_local_platform_up(t["agent"])
     with _start_lock:
         if _running_tests() >= MAX_RUNNING_TESTS:
             raise HTTPException(status_code=409, detail=f"{MAX_RUNNING_TESTS} tests are already running — wait for one to finish")
@@ -4199,7 +4409,7 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
             cmd += ["--scenario-ids", ",".join(t["scenario_ids"])]
         if t["speech_complexity"]:
             cmd += ["--speech-complexity", t["speech_complexity"]]
-        _start_job(job, cmd, root)
+        _start_job(job, cmd, root, extra_env)
     return job
 
 
@@ -4329,6 +4539,11 @@ def api_cancel_test(job_id: str):
 def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: str | None, **fields: Any) -> dict[str, Any]:
     """Start `talk-bench run --resume <run dir>` in root; fields go into the job record.
     The run dir is absolute, so the cwd only has to be able to import the agent."""
+    rc = _load_json(Path(run_dir) / "run_config.json")  # the agent the run recorded (what --resume uses)
+    agent = ((rc or {}).get("run_config") or {}).get("agent_config") if isinstance(rc, dict) else None
+    extra_env = _agent_env(agent)
+    if extra_env:
+        _check_local_platform_up(agent)
     with _start_lock:
         if any(j["status"] in ("running", "cancelling") and j.get("run_dir") == run_dir for j in list(_jobs.values())):
             raise HTTPException(status_code=409, detail="a test is already running in this run directory")
@@ -4345,7 +4560,7 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
         _job_dir(job["id"]).mkdir(parents=True, exist_ok=True)
         if config_text:
             (_job_dir(job["id"]) / "agent.yaml").write_text(config_text)
-        _start_job(job, [*launcher, "run", "--resume", run_dir], root)
+        _start_job(job, [*launcher, "run", "--resume", run_dir], root, extra_env)
     return job
 
 
