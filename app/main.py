@@ -32,6 +32,7 @@ import urllib.error
 import urllib.request
 import uuid
 import wave
+import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
@@ -49,6 +50,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -2084,6 +2086,11 @@ def _llm_summary(rec: dict, day: str) -> dict:
 
 
 def _llm_calls_between(start: float | None, end: float | None) -> list[dict]:
+    return [_llm_summary(rec, day) for day, rec in _llm_records_between(start, end)]
+
+
+def _llm_records_between(start: float | None, end: float | None) -> list[tuple[str, dict]]:
+    """(day, full record) of every call the proxy recorded between start and end, oldest first."""
     if start is None or end is None or not LLM_CALLS_DIR.is_dir():
         return []
     out, day = [], datetime.fromtimestamp(start).date()
@@ -2097,9 +2104,9 @@ def _llm_calls_between(start: float | None, end: float | None) -> list[dict]:
                 rec = _llm_record(str(f))
                 if (rec and rec.get("method", "POST") == "POST" and rec.get("started_at") is not None
                         and start <= rec["started_at"] <= end):  # GETs are port probes, not LLM calls
-                    out.append(_llm_summary(rec, ddir.name))
+                    out.append((ddir.name, rec))
         day = date.fromordinal(day.toordinal() + 1)
-    return sorted(out, key=lambda c: c["t"])
+    return sorted(out, key=lambda dr: dr[1]["started_at"])
 
 
 def _trial_window(sdir: Path, conversation: Any, meta: dict) -> tuple[float | None, float | None]:
@@ -2120,10 +2127,69 @@ def _trial_window(sdir: Path, conversation: Any, meta: dict) -> tuple[float | No
     return (start - 2 if start is not None else None), (end + 5 if end is not None else None)
 
 
+# A finished trial keeps its own copy of those calls in <trial>/llm_calls.json, so they stay with it
+# when the run is moved or copied elsewhere, or .llm-calls is cleaned. Written by the viewer when a
+# test's run is archived, by Sync, and when the trial page is opened; never by talk-bench.
+LLM_CALLS_FILE = "llm_calls.json"
+
+
+def _snapshot_llm_calls(sdir: Path) -> int | None:
+    """Copy the calls made while a finished trial ran into its llm_calls.json: how many it holds, or
+    None when the trial is still running. Rewritten when the trial's time window moved (a --resume
+    ran it again); nothing is written when the proxy recorded no call in that window."""
+    meta = _load_json(sdir / "run_meta.json")
+    if not isinstance(meta, dict):
+        return None
+    start, end = _trial_window(sdir, _load_json(sdir / "conversation.json"), meta)
+    if start is None or end is None:
+        return None
+    window = [round(start, 3), round(end, 3)]
+    path = sdir / LLM_CALLS_FILE
+    saved = _load_json(path)
+    if isinstance(saved, dict) and saved.get("window") == window:
+        return len(saved.get("calls") or [])
+    recs = _llm_records_between(start, end)
+    if recs:
+        _write_json(path, {"source": "tools/llm_proxy.py via the runs viewer", "window": window,
+                           "calls": [dict(rec, day=day) for day, rec in recs]})
+    elif path.exists():  # an earlier attempt's calls
+        path.unlink()
+    return len(recs)
+
+
+def _snapshot_run_llm_calls(run_dir: Path) -> None:
+    for sdir in _scenario_dirs(run_dir) if run_dir.is_dir() else []:
+        try:
+            _snapshot_llm_calls(sdir)
+        except OSError:
+            pass
+
+
+def _trial_llm_calls(sdir: Path, path: str) -> list[dict]:
+    """The trial's saved calls (written now if missing); the proxy's folder while it is still running."""
+    try:
+        _snapshot_llm_calls(sdir)
+    except OSError:
+        pass
+    saved = _load_json(sdir / LLM_CALLS_FILE)
+    if isinstance(saved, dict) and isinstance(saved.get("calls"), list):
+        return [dict(_llm_summary(rec, rec.get("day") or ""), path=path)
+                for rec in saved["calls"] if isinstance(rec, dict)]
+    meta = _load_json(sdir / "run_meta.json")
+    return _llm_calls_between(*_trial_window(sdir, _load_json(sdir / "conversation.json"),
+                                             meta if isinstance(meta, dict) else {}))
+
+
 @app.get("/api/llm_call")
-def api_llm_call(day: str = Query(...), id: str = Query(...)):
+def api_llm_call(day: str = Query(...), id: str = Query(...), path: str | None = Query(None)):
+    """One full call: from the trial's llm_calls.json when path names the trial, else the proxy's folder."""
     if not _LLM_DAY_RE.match(day) or not _LLM_ID_RE.match(id):
         raise HTTPException(status_code=400, detail="invalid llm call id")
+    if path:
+        saved = _load_json(_data_dir_at_depth(path, 2, "scenario") / LLM_CALLS_FILE)
+        for rec in (saved.get("calls") or []) if isinstance(saved, dict) else []:
+            if isinstance(rec, dict) and rec.get("id") == id:
+                return rec
     hits = list((LLM_CALLS_DIR / day).glob(f"*-{id}.json"))
     if not hits:
         raise HTTPException(status_code=404, detail="llm call not found")
@@ -2164,7 +2230,7 @@ def api_scenario(path: str = Query(...)):
         "db_checks": _db_checks(scenario, final_db, _load_json(sdir / "db_state_initial.json"),
                                 _as_dict(_as_dict(session_result).get("task_completion")).get("db_semantic_checks")),
         "transcript": transcript,
-        "llm_calls": _llm_calls_between(*_trial_window(sdir, conversation, meta)),
+        "llm_calls": _trial_llm_calls(sdir, path),
         "run_meta": meta,
         "scenario_summary": scenario_summary,
         "session_result": session_result,
@@ -2213,6 +2279,28 @@ def _undelete(name: str) -> None:
         if name in names:
             names.discard(name)
             _write_json(DELETED_RUNS_FILE, sorted(names))
+
+
+@app.get("/api/run_download")
+def api_run_download(path: str = Query(...)):
+    """The run's whole folder (results, audio, conversation, logs ...) as one zip. Built in a
+    temp file under data/ (audio can be hundreds of MB) and removed once it has been sent."""
+    run_dir = _data_dir_at_depth(path, 1, "run")
+    tmp_dir = DATA_DIR / ".downloads"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp = tmp_dir / f"{uuid.uuid4().hex[:12]}.zip"
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as zf:
+            for f in sorted(run_dir.rglob("*")):
+                if f.is_file() and not f.is_symlink():
+                    # audio is already compressed or incompressible: store it as is
+                    kind = zipfile.ZIP_STORED if f.suffix.lower() in (".wav", ".mp3", ".ogg") else zipfile.ZIP_DEFLATED
+                    zf.write(f, f"{path}/{f.relative_to(run_dir).as_posix()}", compress_type=kind)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return FileResponse(tmp, media_type="application/zip", filename=f"{path}.zip",
+                        background=BackgroundTask(tmp.unlink, missing_ok=True))
 
 
 @app.delete("/api/run")
@@ -2352,11 +2440,12 @@ def _clone_dir(src: Path, dest: Path) -> None:
 
 
 def _dir_signature(root: Path) -> list[tuple[str, int, int]]:
-    """Size and mtime of every file, without dotfiles: the translations the viewer saves into an
-    archived run (and Finder's .DS_Store) must not make it differ from the checkout's copy."""
+    """Size and mtime of every file, without dotfiles or llm_calls.json: the translations and LLM
+    calls the viewer saves into an archived run (and Finder's .DS_Store) must not make it differ
+    from the checkout's copy."""
     sig = []
     for p in sorted(root.rglob("*")):
-        if p.is_file() and not p.name.startswith("."):
+        if p.is_file() and not p.name.startswith(".") and p.name != LLM_CALLS_FILE:
             st = p.stat()
             sig.append((str(p.relative_to(root)), st.st_size, int(st.st_mtime)))
     return sig
@@ -2471,6 +2560,7 @@ def sync_sources():
                     outcome = _mirror_run(run)
                     if outcome:
                         (updated if outcome == "updated" else added).append(run.name)
+                        _snapshot_run_llm_calls(DATA_DIR / run.name)
                     else:
                         unchanged += 1
                     try:
@@ -3891,11 +3981,13 @@ def _sync_job_run(job: dict[str, Any]) -> bool:
     if not (run_dir / "results.json").is_file() and not _scenario_dirs(run_dir):
         return False  # nothing to browse yet (a config error leaves only run_config.json behind)
     if _in_archive(run_dir):
+        _snapshot_run_llm_calls(run_dir)
         job["run_path"] = run_dir.name
         job["synced_at"] = time.time()  # tells the page to reload the run list
         _invalidate_index()
         return True
     changed = _mirror_run(run_dir) is not None
+    _snapshot_run_llm_calls(DATA_DIR / run_dir.name)  # a fresh clone drops the archive copy's file
     job["run_path"] = run_dir.name
     if changed:
         job["synced_at"] = time.time()

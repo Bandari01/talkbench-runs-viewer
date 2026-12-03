@@ -2078,6 +2078,7 @@ async function renderRun(path) {
       <h2><span class="starcell" id="runStar" data-path="${esc(path)}">${starIcon(path)}</span> ${esc(res?.agent_name || path)}</h2>
       ${res?.run_context?.agent_config ? `<a class="navbtn" href="#/test?from=${encodeURIComponent(path)}" title="Open the Run test page with this run's agent config and task set filled in">Re-run this agent…</a>` : ''}
       <a class="navbtn" href="#/compare?a=${encodeURIComponent(path)}">Compare with…</a>
+      <a class="navbtn" id="downloadRunBtn" href="/api/run_download?path=${encodeURIComponent(path)}" download title="Download this run's whole folder (results, audio, conversations, logs) as a .zip">Download data</a>
       <button class="navbtn danger" id="deleteRunBtn" type="button" title="Delete this run from the archive">Delete run</button>
     </div>
     <div class="muted mono">${copyNameBtn(path)}</div>
@@ -2186,7 +2187,7 @@ function llmCallHTML(c, tsHTML) {
   const tokens = c.prompt_tokens != null
     ? `${fmtTok(c.prompt_tokens)}→${fmtTok(c.completion_tokens)} tok${c.cached_tokens ? ` (${fmtTok(c.cached_tokens)} cached)` : ''}` : '';
   return `
-    <div class="llm-call" id="llm-${esc(c.id)}" data-llm-id="${esc(c.id)}" data-llm-day="${esc(c.day)}">
+    <div class="llm-call" id="llm-${esc(c.id)}" data-llm-id="${esc(c.id)}" data-llm-day="${esc(c.day)}"${c.path ? ` data-llm-path="${esc(c.path)}"` : ''}>
       <div>${tsHTML}<span class="llm-tag">LLM</span>${c.title ? `<b>${esc(c.title)}</b> · ` : ''}<span class="mono">${esc(c.deployment || '?')}</span>
         · <span class="llm-lat${c.latency_ms > 5000 ? ' slow' : ''}" title="request sent → last byte">${fmtMs(c.latency_ms)}</span>
         <span class="muted" title="request sent → first byte">(TTFB ${fmtMs(c.ttfb_ms)})</span>
@@ -2232,7 +2233,7 @@ document.addEventListener('toggle', async e => {
   det.dataset.loaded = '1';
   const box = det.closest('.llm-call'), body = det.querySelector('.llm-body');
   try {
-    const r = await getJSON(`/api/llm_call?day=${encodeURIComponent(box.dataset.llmDay)}&id=${encodeURIComponent(box.dataset.llmId)}`);
+    const r = await getJSON(`/api/llm_call?day=${encodeURIComponent(box.dataset.llmDay)}&id=${encodeURIComponent(box.dataset.llmId)}${box.dataset.llmPath ? `&path=${encodeURIComponent(box.dataset.llmPath)}` : ''}`);
     body.classList.remove('muted');
     body.innerHTML = llmRecordHTML(r);
   } catch (err) {
