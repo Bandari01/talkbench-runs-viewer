@@ -4863,7 +4863,10 @@ ${mcpStart}
 agent:
   name: my-talkdesk-autopilot-${plat}
   module: talkdesk_agent.agent.TalkdeskAgent
-  mcp:
+${P.local ? `  # one trial at a time: each local trial streams audio both ways for the simulator AND the
+  # platform's own ASR/TTS, all over the link to Azure; 3 at once timed out greetings (2026-12-03)
+  agents_max_supported_concurrency: 1
+` : ''}  mcp:
     server_url: "${mcpUrl}"
     identity_transport:
       type: platform_interaction_id
@@ -4888,7 +4891,9 @@ ${mcpStart}
 agent:
   name: my-talkdesk-text-agent-${plat}
   module: talkdesk_agent.text_agent.TalkdeskTextAgent
-  mcp:
+${P.local ? `  # one trial at a time: every LLM call of the local platform crosses to Azure
+  agents_max_supported_concurrency: 1
+` : ''}  mcp:
     server_url: "${mcpUrl}"
     identity_transport:
       type: platform_interaction_id
