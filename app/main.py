@@ -2133,25 +2133,36 @@ def _trial_window(sdir: Path, conversation: Any, meta: dict) -> tuple[float | No
 LLM_CALLS_FILE = "llm_calls.json"
 
 
-def _snapshot_llm_calls(sdir: Path) -> int | None:
-    """Copy the calls made while a finished trial ran into its llm_calls.json: how many it holds, or
-    None when the trial is still running. Rewritten when the trial's time window moved (a --resume
-    ran it again); nothing is written when the proxy recorded no call in that window."""
+def _finished_trial_window(sdir: Path) -> tuple[float, float] | None:
     meta = _load_json(sdir / "run_meta.json")
     if not isinstance(meta, dict):
         return None
     start, end = _trial_window(sdir, _load_json(sdir / "conversation.json"), meta)
-    if start is None or end is None:
+    return (start, end) if start is not None and end is not None else None
+
+
+def _snapshot_llm_calls(sdir: Path) -> int | None:
+    """Copy the calls made while a finished trial ran into its llm_calls.json: how many it holds, or
+    None when the trial is still running. Rewritten when the trial's time window moved (a --resume
+    ran it again); nothing is written when the proxy recorded no call in that window."""
+    own = _finished_trial_window(sdir)
+    if own is None:
         return None
-    window = [round(start, 3), round(end, 3)]
+    window = [round(own[0], 3), round(own[1], 3)]
     path = sdir / LLM_CALLS_FILE
     saved = _load_json(path)
     if isinstance(saved, dict) and saved.get("window") == window:
         return len(saved.get("calls") or [])
-    recs = _llm_records_between(start, end)
+    recs = _llm_records_between(*own)
+    cut = own[1]
+    if recs:  # the window's padding reaches into the next trial's: its calls stop where that one starts
+        later = [w[0] for sib in _scenario_dirs(sdir.parent) if sib != sdir
+                 for w in [_finished_trial_window(sib)] if w and own[0] < w[0] < own[1]]
+        cut = min(later, default=own[1])
+        recs = [(day, rec) for day, rec in recs if rec["started_at"] < cut]
     if recs:
         _write_json(path, {"source": "tools/llm_proxy.py via the runs viewer", "window": window,
-                           "calls": [dict(rec, day=day) for day, rec in recs]})
+                           "until": round(cut, 3), "calls": [dict(rec, day=day) for day, rec in recs]})
     elif path.exists():  # an earlier attempt's calls
         path.unlink()
     return len(recs)
