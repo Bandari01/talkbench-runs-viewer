@@ -123,9 +123,19 @@ def _trace_config() -> TraceConfig:
     return tc
 
 
+def _check_caller(request, record: dict) -> None:
+    """Stop retrying a call whose caller already gave up (ai-agent-system times out after ~20 s and sends a fresh
+    request): retrying the abandoned one only spends quota the new one needs and feeds a 429 storm."""
+    if request.transport is None or request.transport.is_closing():
+        record["abandoned_after_429"] = True
+        raise ConnectionResetError("caller disconnected while waiting out a 429")
+
+
 def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 120.0,
-             rate_limit_wait_s: float = 30.0) -> web.Application:
+             rate_limit_wait_s: float = 30.0, max_inflight: int = 0) -> web.Application:
     upstream = upstream.rstrip("/")
+    # At most this many calls sent to Azure and not yet accepted (waiting out 429s count); the rest queue here.
+    gate = asyncio.Semaphore(max_inflight) if max_inflight > 0 else None
 
     async def on_startup(app: web.Application) -> None:
         # One session for the proxy's lifetime, so calls share pooled keep-alive connections. aiohttp's default
@@ -158,29 +168,37 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
         trace: dict = {}
         try:
             waited = 0.0
-            while True:
-                for attempt in (1, 2):
-                    trace.clear()
-                    try:
-                        up = await request.app["http"].request(request.method, url, data=raw_body or None,
-                                                               headers=headers, trace_request_ctx=trace)
+            if gate is not None:
+                await gate.acquire()  # released once Azure accepts the call (any status but 429)
+            try:
+                while True:
+                    _check_caller(request, record)
+                    for attempt in (1, 2):
+                        trace.clear()
+                        try:
+                            up = await request.app["http"].request(request.method, url, data=raw_body or None,
+                                                                   headers=headers, trace_request_ctx=trace)
+                            break
+                        except (ServerDisconnectedError, ClientOSError) as e:
+                            # Azure closed a pooled connection we thought was alive; nothing was answered, so send it once more.
+                            if attempt == 2:
+                                raise
+                            record["retried_after"] = f"{type(e).__name__}: {e}"
+                    # Over the deployment's tokens-per-minute quota: wait it out here instead of handing the caller a 429
+                    # (ai-agent-system ends the whole voice session on one). Only while nothing was sent back yet.
+                    if up.status != 429 or waited >= rate_limit_wait_s:
                         break
-                    except (ServerDisconnectedError, ClientOSError) as e:
-                        # Azure closed a pooled connection we thought was alive; nothing was answered, so send it once more.
-                        if attempt == 2:
-                            raise
-                        record["retried_after"] = f"{type(e).__name__}: {e}"
-                # Over the deployment's tokens-per-minute quota: wait it out here instead of handing the caller a 429
-                # (ai-agent-system ends the whole voice session on one). Only while nothing was sent back yet.
-                if up.status != 429 or waited >= rate_limit_wait_s:
-                    break
-                pause = _retry_after(up.headers, len(record.get("rate_limited", [])))
-                pause = min(pause, rate_limit_wait_s - waited)
-                up.release()
-                record.setdefault("rate_limited", []).append(round(pause, 2))
-                print(f"{datetime.now():%H:%M:%S} 429 {record['deployment']}: retrying in {pause:.1f}s", flush=True)
-                await asyncio.sleep(pause)
-                waited += pause
+                    up.release()
+                    _check_caller(request, record)
+                    pause = _retry_after(up.headers, len(record.get("rate_limited", [])))
+                    pause = min(pause, rate_limit_wait_s - waited)
+                    record.setdefault("rate_limited", []).append(round(pause, 2))
+                    print(f"{datetime.now():%H:%M:%S} 429 {record['deployment']}: retrying in {pause:.1f}s", flush=True)
+                    await asyncio.sleep(pause)
+                    waited += pause
+            finally:
+                if gate is not None:
+                    gate.release()
             record["conn_reused"], record["connect_ms"] = trace.get("conn_reused"), trace.get("connect_ms")
             async with up:  # releases the connection back to the pool
                 record["status"] = up.status
@@ -248,10 +266,12 @@ def main() -> None:
                    help="added to calls that arrive without Azure paths (the OpenAI Java SDK's Azure default)")
     p.add_argument("--rate-limit-wait", type=float, default=30.0,
                    help="seconds the proxy may spend retrying a call Azure answers with 429 before passing the 429 on (0 = never retry)")
+    p.add_argument("--max-inflight", type=int, default=0,
+                   help="at most this many calls waiting on Azure to accept them (0 = no limit); the rest queue in the proxy")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     print(f"LLM proxy on 127.0.0.1:{a.port} -> {a.upstream}, recording to {a.out}", flush=True)
-    web.run_app(make_app(a.upstream, a.out, a.api_version, a.keepalive, a.rate_limit_wait),
+    web.run_app(make_app(a.upstream, a.out, a.api_version, a.keepalive, a.rate_limit_wait, a.max_inflight),
                 host="127.0.0.1", port=a.port, print=None)
 
 
