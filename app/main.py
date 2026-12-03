@@ -4069,6 +4069,12 @@ def _child_env() -> dict[str, str]:
     ossl = os.environ.get("VIEWER_TEST_OPENSSL_CONF", "").strip()
     if ossl and not env.get("OPENSSL_CONF") and Path(ossl).expanduser().is_file():
         env["OPENSSL_CONF"] = str(Path(ossl).expanduser())
+    # VIEWER_TEST_ENV_<NAME>=<value> in the viewer's .env sets <NAME> for every test, e.g.
+    # VIEWER_TEST_ENV_DEFAULT_MAX_RETRIES=8 (litellm's retries of a 429 from the user simulator's LLM)
+    for key, value in os.environ.items():
+        name = key.removeprefix("VIEWER_TEST_ENV_")
+        if name != key and name and name not in env:
+            env[name] = value
     env.setdefault("NO_COLOR", "1")
     env["TERM"] = "dumb"
     viewer_venv = str(BASE_DIR / ".venv")
