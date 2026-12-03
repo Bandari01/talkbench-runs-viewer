@@ -4064,6 +4064,11 @@ def _child_env() -> dict[str, str]:
     for key in ("VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME", "UV_PROJECT_ENVIRONMENT"):
         env.pop(key, None)  # the viewer's own venv must not leak into the checkout's `uv run`
     env["PYTHONUNBUFFERED"] = "1"
+    # an OpenSSL config for the tests' TLS (e.g. one that offers a P-256 key share first, on a network
+    # that resets handshakes to Azure with the default X25519 share); a shell's own OPENSSL_CONF wins
+    ossl = os.environ.get("VIEWER_TEST_OPENSSL_CONF", "").strip()
+    if ossl and not env.get("OPENSSL_CONF") and Path(ossl).expanduser().is_file():
+        env["OPENSSL_CONF"] = str(Path(ossl).expanduser())
     env.setdefault("NO_COLOR", "1")
     env["TERM"] = "dumb"
     viewer_venv = str(BASE_DIR / ".venv")
