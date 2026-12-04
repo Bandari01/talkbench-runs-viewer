@@ -123,6 +123,11 @@ def _trace_config() -> TraceConfig:
     return tc
 
 
+def _limit_headers(headers) -> dict:
+    """Azure's rate-limit view of a response: x-ratelimit-* (limit, remaining, reset) and retry-after*."""
+    return {k.lower(): v for k, v in headers.items() if k.lower().startswith(("x-ratelimit-", "retry-after", "x-ms-retry-after"))}
+
+
 def _check_caller(request, record: dict) -> None:
     """Stop retrying a call whose caller already gave up (ai-agent-system times out after ~20 s and sends a fresh
     request): retrying the abandoned one only spends quota the new one needs and feeds a 429 storm."""
@@ -167,9 +172,15 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
         first_byte, collected, resp_out = None, bytearray(), None
         trace: dict = {}
         try:
-            waited = 0.0
+            # The wait budget runs from the call's arrival, queue time included: the caller's own timeout (20 s for
+            # gpt-5.6-luna in ai-agent-system) counts from when it sent the call, and a call held past it is abandoned
+            # and sent again. Better to hand the caller a 429 in time, which its client retries after retry-after.
+            deadline = started + rate_limit_wait_s
             if gate is not None:
                 await gate.acquire()  # released once Azure accepts the call (any status but 429)
+                queued = time.time() - started
+                if queued >= 0.05:
+                    record["queued_ms"] = round(queued * 1000, 1)
             try:
                 while True:
                     _check_caller(request, record)
@@ -186,16 +197,22 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
                             record["retried_after"] = f"{type(e).__name__}: {e}"
                     # Over the deployment's tokens-per-minute quota: wait it out here instead of handing the caller a 429
                     # (ai-agent-system ends the whole voice session on one). Only while nothing was sent back yet.
-                    if up.status != 429 or waited >= rate_limit_wait_s:
+                    remaining = deadline - time.time()
+                    if up.status != 429 or remaining < 0.5:
                         break
+                    try:
+                        err = json.loads(await up.read()).get("error") or {}
+                        message = err.get("message") if isinstance(err, dict) else str(err)
+                    except Exception:
+                        message = None
                     up.release()
                     _check_caller(request, record)
-                    pause = _retry_after(up.headers, len(record.get("rate_limited", [])))
-                    pause = min(pause, rate_limit_wait_s - waited)
+                    pause = min(_retry_after(up.headers, len(record.get("rate_limited", []))), remaining)
                     record.setdefault("rate_limited", []).append(round(pause, 2))
-                    print(f"{datetime.now():%H:%M:%S} 429 {record['deployment']}: retrying in {pause:.1f}s", flush=True)
+                    record.setdefault("rate_limit_details", []).append(
+                        {"at_s": round(time.time() - started, 2), "message": message, "headers": _limit_headers(up.headers)})
+                    print(f"{datetime.now():%H:%M:%S} 429 {record['deployment']}: retrying in {pause:.1f}s ({message})", flush=True)
                     await asyncio.sleep(pause)
-                    waited += pause
             finally:
                 if gate is not None:
                     gate.release()
@@ -209,6 +226,10 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
                     if h in up.headers:
                         resp_out.headers[h] = up.headers[h]
                         record.setdefault("upstream_headers", {})[h] = up.headers[h]
+                # rate-limit headers go back too, so a 429 handed on carries retry-after for the caller's own retry
+                for h, v in _limit_headers(up.headers).items():
+                    resp_out.headers[h] = v
+                    record.setdefault("upstream_headers", {})[h] = v
                 await resp_out.prepare(request)
                 async for chunk in up.content.iter_any():
                     if first_byte is None:
@@ -265,7 +286,8 @@ def main() -> None:
     p.add_argument("--api-version", default="2025-03-01-preview",
                    help="added to calls that arrive without Azure paths (the OpenAI Java SDK's Azure default)")
     p.add_argument("--rate-limit-wait", type=float, default=30.0,
-                   help="seconds the proxy may spend retrying a call Azure answers with 429 before passing the 429 on (0 = never retry)")
+                   help="seconds after a call arrives (queue time included) during which the proxy retries Azure 429s; "
+                        "after that the 429 is passed on (0 = never retry). Keep it well under the caller's timeout")
     p.add_argument("--max-inflight", type=int, default=0,
                    help="at most this many calls waiting on Azure to accept them (0 = no limit); the rest queue in the proxy")
     a = p.parse_args()
