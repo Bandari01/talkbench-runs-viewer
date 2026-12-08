@@ -1128,6 +1128,7 @@
   <main id="main" tabindex="-1"></main>
 </div>
 
+<script src="/static/llm_calls.js"></script>
 <script>
 const $main = document.getElementById('main');
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');  // live: an OS change applies without a reload
@@ -1772,6 +1773,7 @@ function renderSideNav() {
     ${viewItem('hidden', ICONS.eyeOff, 'Hidden', hiddenN)}
     <button class="side-item" type="button" data-href="#/compare">${ICONS.compare}<span>Compare runs</span></button>
     <button class="side-item" type="button" data-href="#/test">${ICONS.play}<span>Run test</span></button>
+    <button class="side-item" type="button" data-href="#/llm">${ICONS.bot}<span>LLM calls</span></button>
     <button class="side-item" type="button" data-href="#/provision">${ICONS.server}<span>Provision</span></button>
     <button class="side-item" type="button" data-href="#/settings">${ICONS.gear}<span>Settings</span></button>
     <div class="side-sec">Modality</div>
@@ -2178,7 +2180,43 @@ function mergeLlmCalls(items, calls) {
 const fmtMs = ms => ms == null ? '—' : ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + ' s' : Math.round(ms) + ' ms';
 const fmtTok = n => n == null ? '?' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
 
+// A call that a router behind the proxy sent on to another model (the viewer's VIEWER_ROUTER_RECORDS): c.routed is
+// what that model actually returned, which the platform may never have seen (it had hung up), so it leads.
+const ROUTED_HOW = {
+  joined: ['重试 · 等待同一请求', '平台超时后重发了一模一样的请求；router 没有再发给模型，而是等第一次的结果'],
+  reused: ['重试 · 复用结果', '平台重发了一模一样的请求；router 直接用了刚返回的结果，没有再发给模型'],
+};
+
+// The model the platform asked for, where it went (a model's own endpoint, through the proxy's /via/ route) and,
+// when the answer names another model family (a router behind the proxy swapped it), the model that answered.
+function llmModelHTML(c) {
+  const r = c.routed;
+  if (!r) {
+    const asked = c.deployment || '?', got = c.resp_model;
+    const swapped = got && c.deployment && !c.upstream && !got.toLowerCase().startsWith(c.deployment.toLowerCase());
+    return `<span class="mono"${swapped ? ` title="平台请求的是 ${esc(asked)}，实际回答的模型是 ${esc(got)}"` : ''}>${esc(swapped ? got : asked)}</span>`
+      + (swapped ? ` <span class="muted mono" title="平台请求的模型">(asked ${esc(asked)})</span>` : '')
+      + (c.upstream ? ` <span class="muted mono" title="模型自己的 endpoint（经 LLM proxy 转发）">@ ${esc(c.upstream)}</span>` : '');
+  }
+  return `<span class="mono" title="平台请求的是 ${esc(c.deployment || '?')}，router 转给了 ${esc(r.model || '?')}${r.endpoint ? ' @ ' + esc(r.endpoint) : ''}">${esc(r.model || '?')}</span>`
+    + (r.endpoint ? ` <span class="muted mono" title="router 发往的 endpoint">@ ${esc(r.endpoint)}</span>` : '');
+}
+
+function routedOutputHTML(c) {
+  const r = c.routed, parts = [];
+  if (c.error) parts.push(`<span class="badge warn" title="${esc(c.error)}">平台已断开，没收到这个结果</span>`);
+  if (r.error) parts.push(`<span class="badge fail">error</span> ${esc(r.error)}`);
+  if (r.tool_calls?.length) parts.push(`→ ${r.tool_calls.map(n => `<span class="mono">${esc(n)}</span>`).join(', ')}`);
+  else if (!r.error) parts.push(r.tool_choice === 'required' || (r.tool_choice && typeof r.tool_choice === 'object')
+    ? '<span class="badge fail" title="tool_choice 要求必须调用工具">无工具调用</span>' : '<span class="muted">no tool call</span>');
+  if (r.finish_reason === 'length') parts.push(`<span class="badge fail">写满 ${esc(r.completion_tokens ?? r.max_tokens ?? '?')} token</span>`);
+  else if (r.finish_reason && !r.tool_calls?.length) parts.push(`<span class="muted">${esc(r.finish_reason)}</span>`);
+  if (r.content) parts.push(`“${esc(r.content.length >= 300 ? r.content + '…' : r.content)}”`);
+  return parts.join(' ');
+}
+
 function llmOutputHTML(c) {
+  if (c.routed) return routedOutputHTML(c);
   if (c.error) return `<span class="badge fail">error</span> ${esc(c.error)}`;
   const parts = [];
   if (c.tool_calls?.length) parts.push(`→ ${c.tool_calls.map(n => `<span class="mono">${esc(n)}</span>`).join(', ')}`);
@@ -2186,13 +2224,19 @@ function llmOutputHTML(c) {
   return parts.join(' ') || `<span class="muted">${esc(c.finish_reason || 'no output')}</span>`;
 }
 
+const llmIn = c => c.routed?.prompt_tokens ?? c.prompt_tokens;
+const llmOut = c => c.routed?.completion_tokens ?? c.completion_tokens;
+
 function llmCallHTML(c, tsHTML) {
-  const tokens = c.prompt_tokens != null
-    ? `${fmtTok(c.prompt_tokens)}→${fmtTok(c.completion_tokens)} tok${c.cached_tokens ? ` (${fmtTok(c.cached_tokens)} cached)` : ''}` : '';
+  const r = c.routed, how = r && ROUTED_HOW[r.how];
+  const tokens = llmIn(c) != null
+    ? `${fmtTok(llmIn(c))}→${fmtTok(llmOut(c))} tok${c.cached_tokens ? ` (${fmtTok(c.cached_tokens)} cached)` : ''}` : '';
   return `
     <div class="llm-call" id="llm-${esc(c.id)}" data-llm-id="${esc(c.id)}" data-llm-day="${esc(c.day)}"${c.path ? ` data-llm-path="${esc(c.path)}"` : ''}>
-      <div>${tsHTML}<span class="llm-tag">LLM</span>${c.title ? `<b>${esc(c.title)}</b> · ` : ''}<span class="mono">${esc(c.deployment || '?')}</span>
-        · <span class="llm-lat${c.latency_ms > 5000 ? ' slow' : ''}" title="request sent → last byte">${fmtMs(c.latency_ms)}</span>
+      <div>${tsHTML}<span class="llm-tag">LLM</span>${c.title ? `<b>${esc(c.title)}</b> · ` : ''}${llmModelHTML(c)}
+        ${how ? `<span class="badge warn" title="${esc(how[1])}">${esc(how[0])}</span>` : ''}
+        · <span class="llm-lat${c.latency_ms > 5000 ? ' slow' : ''}" title="平台发出请求 → 收到最后一个字节（平台断开时为它等了多久）">${fmtMs(c.latency_ms)}</span>
+        ${r?.seconds != null && r.how === 'sent' ? `<span class="muted" title="router 发给模型 → 模型返回">(SLM ${fmtMs(r.seconds * 1000)})</span>` : ''}
         <span class="muted" title="request sent → first byte">(TTFB ${fmtMs(c.ttfb_ms)})</span>
         ${tokens ? `· <span class="muted">${tokens}</span>` : ''}
         ${c.conn_reused === false ? `<span class="badge warn" title="no pooled connection to Azure was open: this call paid for a new TCP + TLS handshake">new connection${c.connect_ms != null ? ' ' + fmtMs(c.connect_ms) : ''}</span>` : ''}
@@ -2204,8 +2248,7 @@ function llmCallHTML(c, tsHTML) {
     </div>`;
 }
 
-function llmRecordHTML(r) {
-  const req = r.request && typeof r.request === 'object' ? r.request : {};
+function llmPromptHTML(req, paramsLabel = 'request parameters') {
   const text = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => p?.text ?? JSON.stringify(p)).join('\n') : c == null ? '' : JSON.stringify(c, null, 2);
   const msgs = (req.messages || []).map(m => {
     const calls = (m.tool_calls || []).map(tc => `${tc.function?.name}(${tc.function?.arguments ?? ''})`).join('\n');
@@ -2214,19 +2257,47 @@ function llmRecordHTML(r) {
       ${text(m.content) ? `<pre>${esc(text(m.content))}</pre>` : ''}${calls ? `<pre>${esc(calls)}</pre>` : ''}</div>`;
   }).join('');
   const params = Object.fromEntries(Object.entries(req).filter(([k]) => k !== 'messages' && k !== 'tools'));
+  return `${msgs || '<p class="muted">No messages</p>'}
+    ${req.tools?.length ? `<details><summary>Tools offered (${req.tools.length}): ${esc(req.tools.map(t => t.function?.name || t.name || t.type).join(', '))}</summary>${jsonPreview('tool definitions', req.tools)}</details>` : ''}
+    ${jsonPreview(paramsLabel, params)}`;
+}
+
+// What the router sent the other model and the raw answer it got (see routedOutputHTML).
+function llmRoutedHTML(rt) {
+  const req = rt.request && typeof rt.request === 'object' ? rt.request : {};
+  const resp = rt.response, choice = resp?.choices?.[0] || {}, msg = choice.message || {};
+  const err = typeof resp === 'string' ? resp : resp?.error ? (resp.error.message || JSON.stringify(resp.error)) : null;
+  const out = [msg.content && `<pre>${esc(msg.content)}</pre>`,
+    msg.reasoning && `<div class="who">reasoning</div><pre>${esc(msg.reasoning)}</pre>`,
+    ...(msg.tool_calls || []).map(tc => `<pre>${esc(`${tc.function?.name}(${tc.function?.arguments ?? ''})`)}</pre>`)].filter(Boolean).join('');
+  const how = ROUTED_HOW[rt.how];
+  return `
+    <div class="muted">router 记录 <span class="mono">${esc(rt.file)}</span> · HTTP ${esc(rt.status ?? '?')} · 模型用时 ${rt.seconds != null ? fmtMs(rt.seconds * 1000) : '—'}${how ? ` · ${esc(how[0])}：${esc(how[1])}` : ''}</div>
+    <h4>SLM 实际收到的 prompt <span class="muted">（router 改写后，${(req.messages || []).length} messages）</span></h4>
+    ${llmPromptHTML(req, 'request parameters sent to the SLM')}
+    <h4>SLM 原始响应${choice.finish_reason ? ` <span class="muted">(${esc(choice.finish_reason)})</span>` : ''}</h4>
+    ${err ? `<div class="err">${esc(err)}</div>` : ''}${out || `<p class="muted">No output${msg.content === '' ? '（content 为空字符串，也没有 tool_calls）' : ''}</p>`}
+    ${resp?.usage ? jsonPreview('usage', resp.usage) : ''}${resp && typeof resp === 'object' ? jsonPreview('raw response', resp) : ''}`;
+}
+
+function llmRecordHTML(r) {
+  const req = r.request && typeof r.request === 'object' ? r.request : {};
   const resp = r.response || {};
   const out = typeof resp === 'object'
     ? [resp.content && `<pre>${esc(resp.content)}</pre>`,
        ...(resp.tool_calls || []).map(tc => `<pre>${esc(`${tc.name}(${tc.arguments ?? ''})`)}</pre>`)].filter(Boolean).join('')
     : `<pre>${esc(resp)}</pre>`;
-  return `
-    <div class="muted">sent ${new Date(r.started_at * 1000).toLocaleTimeString()} · first byte ${fmtMs(r.ttfb_ms)} · done ${fmtMs(r.latency_ms)}${r.stream ? ' · streamed' : ''}</div>
-    <h4>Prompt</h4>${msgs || '<p class="muted">No messages</p>'}
-    ${req.tools?.length ? `<details><summary>Tools offered (${req.tools.length}): ${esc(req.tools.map(t => t.function?.name || t.name || t.type).join(', '))}</summary>${jsonPreview('tool definitions', req.tools)}</details>` : ''}
-    ${jsonPreview('request parameters', params)}
-    <h4>Response${resp.finish_reason ? ` <span class="muted">(${esc(resp.finish_reason)})</span>` : ''}</h4>
-    ${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}${out || '<p class="muted">No output</p>'}
+  const head = `<div class="muted">sent ${new Date(r.started_at * 1000).toLocaleTimeString()} · first byte ${fmtMs(r.ttfb_ms)} · done ${fmtMs(r.latency_ms)}${r.stream ? ' · streamed' : ''}</div>`;
+  const platformResp = `${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}${out || '<p class="muted">No output</p>'}
     ${resp.usage ? jsonPreview('usage', resp.usage) : ''}`;
+  if (r.routed) return `${head}${llmRoutedHTML(r.routed)}
+    <details><summary>平台发出的原始请求（router 改写前，${(req.messages || []).length} messages）和平台收到的响应</summary>
+      <h4>Prompt</h4>${llmPromptHTML(req)}
+      <h4>平台收到的响应${resp.finish_reason ? ` <span class="muted">(${esc(resp.finish_reason)})</span>` : ''}</h4>${platformResp}</details>`;
+  return `${head}
+    <h4>Prompt</h4>${llmPromptHTML(req)}
+    <h4>Response${resp.finish_reason ? ` <span class="muted">(${esc(resp.finish_reason)})</span>` : ''}</h4>
+    ${platformResp}`;
 }
 
 // one listener for every timeline: fill a call's details the first time they open
@@ -2267,11 +2338,11 @@ function llmCardHTML(calls, t0) {
     <div class="table-wrap"><table class="llm-table">
       <thead><tr><th>#</th><th>At</th><th>Model</th><th>TTFB</th><th>Latency</th><th>Tokens in→out</th><th>Agent</th><th>Output</th></tr></thead>
       <tbody>${calls.map((c, i) => `<tr data-llm="${esc(c.id)}">
-        <td>${i + 1}</td><td class="mono">+${(c.t - t0).toFixed(1)}s</td><td class="mono">${esc(c.deployment || '?')}</td>
+        <td>${i + 1}</td><td class="mono">+${(c.t - t0).toFixed(1)}s</td><td>${llmModelHTML(c)}</td>
         <td>${fmtMs(c.ttfb_ms)}</td><td><b>${fmtMs(c.latency_ms)}</b></td>
-        <td>${fmtTok(c.prompt_tokens)}→${fmtTok(c.completion_tokens)}</td>
+        <td>${fmtTok(llmIn(c))}→${fmtTok(llmOut(c))}</td>
         <td class="llm-t" title="${esc(c.title)}">${esc(c.title)}</td>
-        <td class="llm-t">${c.error ? '<span class="badge fail">error</span>' : c.tool_calls?.length ? '→ ' + esc(c.tool_calls.join(', ')) : esc(c.content || '')}</td></tr>`).join('')}</tbody>
+        <td class="llm-t">${c.routed ? routedOutputHTML(c) : c.error ? '<span class="badge fail">error</span>' : c.tool_calls?.length ? '→ ' + esc(c.tool_calls.join(', ')) : esc(c.content || '')}</td></tr>`).join('')}</tbody>
     </table></div>
   </div>`;
 }
@@ -7262,6 +7333,9 @@ async function route() {
     } else if (h.startsWith('#/test')) {
       setTopTitle('Run test');
       await renderTest(params);
+    } else if (h.startsWith('#/llm')) {
+      setTopTitle('LLM calls');
+      await renderLlmCalls(params);
     } else if (h.startsWith('#/settings')) {
       setTopTitle('Settings');
       await renderSettings(params);

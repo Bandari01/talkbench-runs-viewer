@@ -2088,7 +2088,8 @@ def _llm_summary(rec: dict, day: str) -> dict:
         "id": rec.get("id"), "day": day, "t": rec.get("started_at"), "end": rec.get("ended_at"),
         "ttfb_ms": rec.get("ttfb_ms"), "latency_ms": rec.get("latency_ms"), "status": rec.get("status"),
         "conn_reused": rec.get("conn_reused"), "connect_ms": rec.get("connect_ms"), "retried": bool(rec.get("retried_after")),
-        "error": error, "deployment": rec.get("deployment"), "stream": rec.get("stream"),
+        "error": error, "deployment": rec.get("deployment"), "upstream": rec.get("upstream"), "stream": rec.get("stream"),
+        "resp_model": resp.get("model") if isinstance(resp.get("model"), str) else None,
         "messages": len(msgs), "tools": len(req.get("tools") or []),
         "title": _llm_agent_label(msgs, system),
         "last_role": last.get("role"), "last_input": _llm_text(last.get("content"))[:200],
@@ -2098,7 +2099,125 @@ def _llm_summary(rec: dict, day: str) -> dict:
         "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
         "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
         "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+        "routed": _router_brief_for(rec),
     }
+
+
+# ---- Calls a router behind the proxy sent on to another model ----
+# A router between tools/llm_proxy.py and Azure (e.g. qwen-action-router's router.py) can send some calls — the
+# Action Agent's — to another model. With --record it writes <dir>/<YYYYMMDD-HHMMSS.ffffff>.json (local time, when
+# the answer came back) for every call it sent: the request as received (the body the proxy recorded,
+# "original_request"), the request it actually sent after rewriting it for that model ("request"), the model's raw
+# response, status and seconds. VIEWER_ROUTER_RECORDS (":"-separated dirs) shows those beside the proxy's calls.
+# A call is matched to a record by an identical request body. The router answers a backend retry of the same body
+# from the copy still in flight or just finished and records nothing for it, so a retry matches that copy.
+ROUTER_RECORD_DIRS = [Path(p.strip()).expanduser() for p in os.environ.get("VIEWER_ROUTER_RECORDS", "").split(":") if p.strip()]
+_ROUTER_NAME_RE = re.compile(r"^(\d{8}-\d{6}\.\d{6})\.json$")
+_router_lock = threading.Lock()
+_router_index: dict[str, list[tuple[float, float, str]]] = {}  # request body hash -> [(sent at, answered at, path)]
+_router_seen: set[str] = set()
+_router_dir_mtime: dict[Path, float] = {}
+
+
+def _body_hash(body: Any) -> str:
+    return hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+def _router_index_update() -> None:
+    """Index the record files not read yet; a directory is listed again only when its mtime changed."""
+    for d in ROUTER_RECORD_DIRS:
+        try:
+            mtime = d.stat().st_mtime
+        except OSError:
+            continue
+        if _router_dir_mtime.get(d) == mtime:
+            continue
+        complete = True
+        for f in d.iterdir():
+            m = _ROUTER_NAME_RE.match(f.name)
+            if not m or str(f) in _router_seen:
+                continue
+            rec = _load_json(f)
+            if not isinstance(rec, dict) or not isinstance(rec.get("original_request"), dict):
+                complete = False  # still being written: read it again at the next lookup
+                continue
+            _router_seen.add(str(f))
+            answered = datetime.strptime(m.group(1), "%Y%m%d-%H%M%S.%f").timestamp()
+            secs = rec.get("seconds") if isinstance(rec.get("seconds"), (int, float)) else 0
+            _router_index.setdefault(_body_hash(rec["original_request"]), []).append((answered - secs, answered, str(f)))
+        if complete:
+            _router_dir_mtime[d] = mtime
+
+
+def _router_match(rec: dict) -> tuple[str, str] | None:
+    """(record path, how) for a proxy call the router sent on, how being "sent" (the router sent this very call),
+    "joined" (a retry that waited for the identical request already in flight) or "reused" (answered with the
+    identical request's answer that had just come back)."""
+    t = rec.get("started_at")
+    if not ROUTER_RECORD_DIRS or not isinstance(rec.get("request"), dict) or not isinstance(t, (int, float)):
+        return None
+    key = _body_hash(rec["request"])
+    with _router_lock:
+        _router_index_update()
+        cands = list(_router_index.get(key) or [])
+    own = [c for c in cands if abs(c[0] - t) <= 1.5]
+    if own:
+        return min(own, key=lambda c: abs(c[0] - t))[2], "sent"
+    flying = [c for c in cands if c[0] < t <= c[1] + 0.5]
+    if flying:
+        return min(flying, key=lambda c: c[1])[2], "joined"
+    done = [c for c in cands if c[1] < t <= c[1] + 300]
+    if done:
+        return max(done, key=lambda c: c[1])[2], "reused"
+    return None
+
+
+def _router_message(resp: Any) -> tuple[dict, dict]:
+    """(first choice, its message) of a raw chat-completion response; empty dicts when there is none."""
+    choice = ((resp.get("choices") or [{}]) if isinstance(resp, dict) else [{}])[0]
+    choice = choice if isinstance(choice, dict) else {}
+    msg = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    return choice, msg
+
+
+@lru_cache(maxsize=8192)
+def _router_brief(path: str) -> dict | None:
+    rec = _load_json(Path(path))
+    if not isinstance(rec, dict):
+        return None
+    req = rec.get("request") if isinstance(rec.get("request"), dict) else {}
+    resp = rec.get("response")
+    choice, msg = _router_message(resp)
+    usage = resp.get("usage") if isinstance(resp, dict) and isinstance(resp.get("usage"), dict) else {}
+    error = resp.get("error") if isinstance(resp, dict) else (resp if isinstance(resp, str) else None)
+    return {
+        "file": Path(path).name, "status": rec.get("status"), "seconds": rec.get("seconds"),
+        "model": (resp.get("model") if isinstance(resp, dict) else None) or req.get("model"),
+        # where the router sent it: names the model when the model field is only a placeholder ("baseten-model")
+        "endpoint": urlsplit(rec["local"]).hostname if isinstance(rec.get("local"), str) else None,
+        "tool_choice": req.get("tool_choice"), "max_tokens": req.get("max_tokens") or req.get("max_completion_tokens"),
+        "finish_reason": choice.get("finish_reason"),
+        "tool_calls": [(tc.get("function") or {}).get("name") for tc in msg.get("tool_calls") or [] if isinstance(tc, dict)],
+        "content": (msg.get("content") or "")[:300] if isinstance(msg.get("content"), str) else None,
+        "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
+        "error": (error.get("message") if isinstance(error, dict) else str(error))[:300] if error else None,
+    }
+
+
+def _router_brief_for(rec: dict) -> dict | None:
+    match = _router_match(rec)
+    brief = _router_brief(match[0]) if match else None
+    return dict(brief, how=match[1]) if brief else None
+
+
+def _router_full_for(rec: dict) -> dict | None:
+    """The router's record of the call: the rewritten request it sent and the model's raw response."""
+    match = _router_match(rec)
+    full = _load_json(Path(match[0])) if match else None
+    if not isinstance(full, dict):
+        return None
+    return {"file": Path(match[0]).name, "how": match[1], "status": full.get("status"), "seconds": full.get("seconds"),
+            "request": full.get("request"), "response": full.get("response")}
 
 
 def _llm_calls_between(start: float | None, end: float | None) -> list[dict]:
@@ -2216,11 +2335,12 @@ def api_llm_call(day: str = Query(...), id: str = Query(...), path: str | None =
         saved = _load_json(_data_dir_at_depth(path, 2, "scenario") / LLM_CALLS_FILE)
         for rec in (saved.get("calls") or []) if isinstance(saved, dict) else []:
             if isinstance(rec, dict) and rec.get("id") == id:
-                return rec
+                return dict(rec, routed=_router_full_for(rec))
     hits = list((LLM_CALLS_DIR / day).glob(f"*-{id}.json"))
-    if not hits:
+    rec = _llm_record(str(hits[0])) if hits else None
+    if rec is None:
         raise HTTPException(status_code=404, detail="llm call not found")
-    return _llm_record(str(hits[0]))
+    return dict(rec, routed=_router_full_for(rec))
 
 
 @app.get("/api/scenario")
@@ -3925,6 +4045,22 @@ def _agent_env(agent: dict[str, Any] | None) -> dict[str, str]:
     return {"TALKDESK_BEARER_TOKEN_FILE": str(_ensure_local_token())}
 
 
+def _local_project_config(agent: dict[str, Any] | None) -> str | None:
+    """VIEWER_TEST_LOCAL_PROJECT_CONFIG: the talk-bench project config a new test of a
+    local-platform Talkdesk agent runs with. Local agent turns take 15-20 s (every hop
+    crosses to Azure US), so with the scenario's own patience the simulated caller
+    re-engages after 8 s, restarts the agent's turn and hangs up after two prompts; a
+    classic (non-Multilingual) caller voice also gets split into several turns by the
+    platform's endpointing. The task-fix loop's talkbench-local.yaml fixes both."""
+    path = os.environ.get("VIEWER_TEST_LOCAL_PROJECT_CONFIG", "").strip()
+    if not path or not _is_local_platform(agent):
+        return None
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise HTTPException(status_code=500, detail=f"VIEWER_TEST_LOCAL_PROJECT_CONFIG {p} does not exist")
+    return str(p)
+
+
 def _check_local_platform_up(agent: dict[str, Any]) -> None:
     api = str((agent.get("params") or {}).get("api_base_url") or LOCAL_AGENT_API).rstrip("/")
     status, _, _ = _local_get(f"{api}/q/health", 5)
@@ -4443,6 +4579,9 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
             cmd += ["--scenario-ids", ",".join(t["scenario_ids"])]
         if t["speech_complexity"]:
             cmd += ["--speech-complexity", t["speech_complexity"]]
+        local_config = _local_project_config(agent) if t["user_simulator"] == "talk_bench" else None
+        if local_config:
+            cmd += ["--project-config", local_config]
         _start_job(job, cmd, root, extra_env)
     return job
 
@@ -6179,6 +6318,32 @@ def api_talkdesk_apply(body: ApplyBody, request: Request):
         _parse_config_text(new_text)
         _write_config(TALKDESK_PROJECT, body.file, path, new_text, body.version or version)
     return _settings_file_payload(TALKDESK_PROJECT, body.file)
+
+
+_local_job_cache: dict[str, bool] = {}
+
+
+def _is_local_job(job: dict[str, Any]) -> bool:
+    """A test whose agent.yaml points a Talkdesk agent at the platform on this Mac."""
+    jid = str(job.get("id") or "")
+    if jid not in _local_job_cache:
+        try:
+            agent, _ = _parse_config_text((_job_dir(jid) / "agent.yaml").read_text())
+            _local_job_cache[jid] = _is_local_platform(agent)
+        except (OSError, HTTPException):
+            _local_job_cache[jid] = False
+    return _local_job_cache[jid]
+
+
+# LLM calls page (#/llm): per-call models of the local AI Agent Platform, see app/llm_calls.py
+from app.llm_calls import build_router as _build_llm_calls_router  # noqa: E402
+
+app.include_router(_build_llm_calls_router(SimpleNamespace(
+    api=LOCAL_AGENT_API, ensure_token=_ensure_local_token, require_local=_require_local,
+    jobs=lambda: list(_jobs.values()), public_job=_public_job, is_local_job=_is_local_job,
+    data_dir=DATA_DIR, static_dir=STATIC_DIR,
+    proxy=LOCAL_LLM_PROXY, proxy_up=lambda: _tcp_open(LOCAL_LLM_PROXY, 1.0)[0],
+)))
 
 
 @app.get("/")

@@ -15,6 +15,10 @@ The API key passes through from the caller's request (api-key or Authorization: 
 never written. A path that is not already Azure-shaped (/openai/...) — what the OpenAI Java SDK
 sends to a non-Azure host — is mapped to /openai/deployments/<body.model>/<path>?api-version=...
 
+A model with its own OpenAI-compatible endpoint (Baseten, vLLM, ...) is recorded too when its base URL points
+here as /via/<scheme>/<host>/<path>: the call goes to <scheme>://<host>/<path> unchanged, Authorization header
+included, and its record says "upstream": "<host>". The viewer's LLM calls page sets those base URLs.
+
     uv run --script tools/llm_proxy.py --upstream https://<resource>.openai.azure.com --port 8399
 """
 from __future__ import annotations
@@ -27,11 +31,26 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiohttp import (ClientOSError, ClientSession, ClientTimeout, ServerDisconnectedError, TCPConnector,
                      TraceConfig, web)
 
 PASS_HEADERS = ("content-type", "accept", "user-agent", "openai-beta")
+
+
+VIA_PREFIX = "/via/"
+
+
+def _via(path_qs: str) -> tuple[str, str] | None:
+    """(target URL, host) of a /via/<scheme>/<host>/<path> call, else None."""
+    if not path_qs.startswith(VIA_PREFIX):
+        return None
+    scheme, _, rest = path_qs[len(VIA_PREFIX):].partition("/")
+    host = rest.split("/", 1)[0].split("?", 1)[0]
+    if scheme not in ("http", "https") or not host:
+        return None
+    return f"{scheme}://{rest}", host
 
 
 def _target(upstream: str, path_qs: str, path: str, query: dict, body: dict | None, api_version: str) -> str:
@@ -160,12 +179,19 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
             body = json.loads(raw_body) if raw_body else None
         except ValueError:
             body = None
-        url = _target(upstream, request.path_qs, request.path, request.query, body if isinstance(body, dict) else None, api_version)
+        via = _via(request.raw_path)
         headers = {k: v for k, v in request.headers.items() if k.lower() in PASS_HEADERS}
-        key = request.headers.get("api-key") or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-        if key:
-            headers["api-key"] = key
-        record = {"id": uuid.uuid4().hex[:12], "started_at": started, "method": request.method, "path": request.path,
+        if via:  # a model's own endpoint: its auth header goes through as the caller sent it
+            url = via[0]
+            headers.update({k: v for k, v in request.headers.items() if k.lower() in ("authorization", "api-key")})
+        else:
+            url = _target(upstream, request.path_qs, request.path, request.query, body if isinstance(body, dict) else None, api_version)
+            key = request.headers.get("api-key") or request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            if key:
+                headers["api-key"] = key
+        record = {"id": uuid.uuid4().hex[:12], "started_at": started, "method": request.method,
+                  "path": urlsplit(via[0]).path if via else request.path,
+                  **({"upstream": via[1]} if via else {}),
                   "deployment": (body or {}).get("model") if isinstance(body, dict) else None,
                   "stream": bool(isinstance(body, dict) and body.get("stream")),
                   "request": body if body is not None else raw_body.decode("utf-8", "replace")[:20000]}
@@ -264,7 +290,7 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
         tmp.write_text(json.dumps(record, ensure_ascii=False))
         os.replace(tmp, day / f"{stamp.strftime('%H%M%S.%f')[:10]}-{record['id']}.json")
         usage = (record.get("response") or {}).get("usage") if isinstance(record.get("response"), dict) else None
-        print(f"{stamp:%H:%M:%S} {record.get('status', 'ERR')} {record['deployment']} "
+        print(f"{stamp:%H:%M:%S} {record.get('status', 'ERR')} {record['deployment']}{' @ ' + record['upstream'] if 'upstream' in record else ''} "
               f"ttfb={record['ttfb_ms']}ms total={record['latency_ms']}ms "
               f"tokens={usage and usage.get('prompt_tokens')}/{usage and usage.get('completion_tokens')}", flush=True)
         return resp_out
