@@ -50,8 +50,10 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.background import BackgroundTask
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
+
+from app import admin_auth as _admin_auth_mod
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 # Settings, LLM credentials and model come from this project's own .env (see .env.example).
@@ -326,10 +328,14 @@ _live_log_cache: dict[str, tuple[tuple, dict]] = {}
 _live_tool_cache: dict[str, list] = {}  # conversation id -> last tool log fetched (the server drops it at trial end)
 
 
+# `ps` listing every process with the given -o fields: BSD flags on macOS, -A for procps (Linux)
+_PS_ALL = ["-axo"] if sys.platform == "darwin" else ["-A", "-o"]
+
+
 def _live_processes() -> list[dict]:
     """talk-bench run processes writing into DATA_DIR: pid, argv, cwd, stdout path (one per log)."""
     try:
-        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ps", *_PS_ALL, "pid=,command="], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     procs: dict[str, dict] = {}
@@ -364,6 +370,16 @@ def _live_processes() -> list[dict]:
 
 
 def _lsof_cwd_stdout(pid: str) -> dict[str, str]:
+    """{"cwd": dir, "1": stdout path} of a process: from /proc on Linux, from lsof elsewhere (macOS)."""
+    proc = Path("/proc") / pid
+    if proc.is_dir():
+        files = {}
+        for key, link in (("cwd", proc / "cwd"), ("1", proc / "fd" / "1")):
+            try:
+                files[key] = os.readlink(link)
+            except OSError:
+                pass
+        return files
     try:
         out = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd,1", "-Fn"],
                              capture_output=True, text=True, timeout=5).stdout
@@ -2442,10 +2458,12 @@ _sync_lock = threading.Lock()
 
 
 def _clone_dir(src: Path, dest: Path) -> None:
-    """Copy a run dir; cp -c uses APFS clonefile (fast, no extra disk).
-    -p preserves mtimes so _dir_signature comparisons stay stable."""
+    """Copy a run dir; on macOS cp -c uses APFS clonefile (fast, no extra disk), on Linux GNU cp
+    --reflink=auto clones on XFS/Btrfs and copies elsewhere. -p preserves mtimes so _dir_signature
+    comparisons stay stable."""
+    clone = ["-c"] if sys.platform == "darwin" else ["--reflink=auto"]
     try:
-        subprocess.run(["cp", "-c", "-R", "-p", str(src), str(dest)], check=True, capture_output=True)
+        subprocess.run(["cp", *clone, "-R", "-p", str(src), str(dest)], check=True, capture_output=True)
     except (subprocess.CalledProcessError, FileNotFoundError):
         shutil.copytree(src, dest)
 
@@ -3366,6 +3384,9 @@ def _now_iso() -> str:
 
 
 def _uv_bin() -> str | None:
+    pinned = os.environ.get("VIEWER_UV", "").strip()  # e.g. /usr/local/bin/uv for a service with a bare PATH
+    if pinned and Path(pinned).expanduser().is_file():
+        return str(Path(pinned).expanduser())
     found = shutil.which("uv")
     candidates = ([found] if found else []) + [
         str(Path.home() / ".local" / "bin" / "uv"), "/opt/homebrew/bin/uv", "/usr/local/bin/uv",
@@ -3804,7 +3825,9 @@ def api_test_azure_models(refresh: bool = Query(False)):
 LOCAL_AGENT_API = (os.environ.get("VIEWER_LOCAL_AGENT_API") or "http://localhost:8080").rstrip("/")
 LOCAL_AGENT_TOKEN_FILE = Path(os.environ.get("VIEWER_LOCAL_AGENT_TOKEN_FILE") or "~/.ai-agent-system-local-jwt/token.jwt").expanduser()
 LOCAL_LLM_PROXY = (os.environ.get("VIEWER_LOCAL_LLM_PROXY") or "http://localhost:8399").rstrip("/")
-_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# hosts a "local platform" api_base_url may name: loopback, plus VIEWER_LOCAL_AGENT_API's own host (e.g. a
+# container name when the platform runs beside the viewer under docker compose)
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"} | {urlsplit(LOCAL_AGENT_API).hostname or "localhost"}
 _LOCAL_TOKEN_MARGIN_S = 3600  # sign a new token when the current one has less than this left
 _local_token_lock = threading.Lock()
 _local_status_cache: dict[str, Any] = {}
@@ -4977,7 +5000,7 @@ TALKDESK_PROJECT = "talk-bench-talkdesk"
 SETTINGS_HISTORY_DIR = DATA_DIR / ".settings_history"
 _SETTINGS_KEEP = 10
 _settings_lock = threading.Lock()
-_LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
+_LOCAL_NAMES = _admin_auth_mod.LOCAL_NAMES
 _SECRET_RE = re.compile(r"KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL|TOKEN$", re.I)
 _ENV_LINE_RE = re.compile(
     r"^(?P<lead>\s*)(?P<hash>#\s*)?(?P<export>export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P<sep>[ \t]*=)(?P<rest>.*)$"
@@ -4990,24 +5013,27 @@ _VIEWER_RESTART_KEYS = {"VIEWER_DATA_DIR"}
 
 
 def _is_local_request(request: Request) -> bool:
-    """Made on this Mac to the viewer itself: not forwarded by the ngrok tunnel (which adds
-    X-Forwarded-For and keeps the public Host) and not posted here by a page of another site."""
-    if (request.client.host if request.client else "") not in _LOCAL_NAMES:
-        return False
-    if any(h in request.headers for h in ("x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip")):
-        return False
-    if (urlsplit("//" + request.headers.get("host", "")).hostname or "") not in _LOCAL_NAMES:
-        return False
-    origin = request.headers.get("origin")
-    return not origin or (urlsplit(origin).hostname or "") in _LOCAL_NAMES
+    """Made on this host to the viewer itself (see app/admin_auth.py)."""
+    return _admin_auth_mod.is_local_request(request)
+
+
+# Who may write settings, provision, run the MCP server controls and use the LLM calls page:
+# VIEWER_ADMIN_AUTH (default "local" = only requests made at localhost on this host, as before);
+# "proxy" / "alb" let signed-in VIEWER_ADMIN_USERS in through a reverse proxy. See app/admin_auth.py.
+ADMIN_AUTH = _admin_auth_mod.AdminAuth(os.environ)
+
+
+def _admin_allowed(request: Request) -> bool:
+    return ADMIN_AUTH.allowed(request)
 
 
 def _require_local(request: Request) -> None:
-    if not _is_local_request(request):
-        raise HTTPException(
-            status_code=403,
-            detail="Settings and provisioning can only be changed on the Mac that runs the viewer (open it at localhost).",
-        )
+    ADMIN_AUTH.require(request)
+
+
+def _admin_note() -> str | None:
+    """Why the admin parts of a page are read-only, when it is not the default localhost-only rule."""
+    return None if ADMIN_AUTH.local_only else ADMIN_AUTH.note()
 
 
 def _settings_projects() -> dict[str, Path]:
@@ -5587,7 +5613,7 @@ def api_settings(request: Request):
                 files.append({"file": f"samples/{s['file']}", "kind": "agent", "exists": True,
                               "name": s.get("name"), "module": s.get("module")})
         projects.append({"name": name, "root": str(root), "files": files})
-    return {"local": _is_local_request(request), "projects": projects}
+    return {"local": _admin_allowed(request), "admin_note": _admin_note(), "projects": projects}
 
 
 @app.get("/api/settings/file")
@@ -5820,7 +5846,7 @@ def _mcp_processes() -> list[dict[str, Any]]:
     """talkdesk-mcp-server processes on this Mac, one per process group (uv run + its python),
     with the options they were started with."""
     try:
-        out = subprocess.run(["ps", "-axo", "pid=,pgid=,etime=,command="], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ps", *_PS_ALL, "pid=,pgid=,etime=,command="], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     groups: dict[int, dict[str, Any]] = {}
@@ -5922,7 +5948,7 @@ def api_talkdesk(request: Request):
     env = _td_env_values(root)
     jobs = sorted((_td_public(j) for j in _td_jobs.values()), key=lambda j: j["started"], reverse=True)
     return {
-        "local": _is_local_request(request), "root": str(root), "configs": configs, "templates": templates,
+        "local": _admin_allowed(request), "admin_note": _admin_note(), "root": str(root), "configs": configs, "templates": templates,
         "agent_samples": agents, "domains": _td_mcp_domains(root), "mcp_url": env.get("TALKDESK_MCP_URL"),
         "has_ngrok_token": bool(env.get("NGROK_AUTHTOKEN")), "servers": _mcp_servers(), "jobs": jobs,
     }

@@ -1,0 +1,29 @@
+# ai-agent-system (Quarkus, :8080) in DEV mode, as on the Mac: the dev profile is what verifies the local
+# JWT (_DEV_MP_JWT_VERIFY_*) and serves /dev/llm-calls for the viewer's LLM calls page. JDK 25 + Maven 3.9.
+# Config: virtual-agent-fulfillment-server-quarkus/.env (secrets from talkbench-secrets). Maven reads the
+# Nexus credentials REGISTRY_USERNAME / REGISTRY_PASSWORD from /var/lib/talkbench/secrets/maven.env;
+# drop them and add -o to MAVEN_ARGS to build offline from a copied ~/.m2/repository.
+# -Ddebug=false: dev mode would otherwise open a JDWP debug port (5005).
+[Unit]
+Description=ai-agent-system (Quarkus dev mode)
+Requires=ai-agent-deps.service
+After=ai-agent-deps.service talkbench-secrets.service talkbench-llm-proxy@8399.service
+Wants=talkbench-llm-proxy@8399.service
+
+[Service]
+User=talkbench
+Group=talkbench
+WorkingDirectory=/opt/talkbench/ai-agent-system
+Environment=HOME=/opt/talkbench
+Environment=JAVA_HOME=/usr/lib/jvm/java-25-amazon-corretto
+Environment=PATH=/usr/lib/jvm/java-25-amazon-corretto/bin:/opt/maven/bin:/usr/local/bin:/usr/bin:/bin
+Environment=MAVEN_ARGS=
+EnvironmentFile=-/var/lib/talkbench/secrets/maven.env
+ExecStart=/bin/sh -c 'exec mvn -B $MAVEN_ARGS -s settings.xml compile quarkus:dev -pl virtual-agent-fulfillment-server-quarkus -Dquarkus.console.enabled=false -Dquarkus.analytics.disabled=true -Ddebug=false < /dev/null'
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=600
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

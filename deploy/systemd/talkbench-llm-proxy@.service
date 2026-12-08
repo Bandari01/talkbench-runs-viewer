@@ -1,0 +1,25 @@
+# Recording LLM proxy (tools/llm_proxy.py), one instance per port: talkbench-llm-proxy@8399 for ai-agent-system
+# (its OPENAI_API_BASE=http://127.0.0.1:8399/), optionally talkbench-llm-proxy@8398 for the user simulator
+# (viewer .env: VIEWER_TEST_ENV_OPENAI_BASE_URL=http://localhost:8398/openai/v1).
+# /etc/talkbench/llm-proxy-<port>.env: LLM_PROXY_UPSTREAM (required), LLM_PROXY_ARGS (optional extra options).
+# No secrets: the API key passes through from the caller and is never written.
+[Unit]
+Description=talkbench LLM proxy on :%i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=talkbench
+Group=talkbench
+WorkingDirectory=/opt/talkbench/talkbench-runs-viewer
+Environment=HOME=/opt/talkbench
+Environment=LLM_PROXY_ARGS=
+EnvironmentFile=/etc/talkbench/llm-proxy-%i.env
+# records go where the viewer reads them: <VIEWER_DATA_DIR>/.llm-calls
+ExecStart=/bin/sh -c 'exec /opt/talkbench/.local/bin/uv run --script tools/llm_proxy.py --host 127.0.0.1 --port %i --upstream "$LLM_PROXY_UPSTREAM" --out /var/lib/talkbench/data/.llm-calls $LLM_PROXY_ARGS'
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,24 @@
+# A long-lived talkdesk-mcp-server for one domain (the Provision page can also start/stop them on demand).
+# Instance name = a config name: /etc/talkbench/mcp-<name>.env sets MCP_SOURCE, MCP_DOMAIN, MCP_PORT and
+# optionally MCP_ARGS (e.g. --ngrok, which needs NGROK_AUTHTOKEN in talk-bench-talkdesk/.env).
+# For the local ai-agent-system a plain http://localhost:<port> URL works (no tunnel). The server reads
+# talk-bench-talkdesk/.env from its working directory; bearer auth: TALKBENCH_MCP_TOKEN(_FILE) there.
+[Unit]
+Description=talkdesk-mcp-server %i
+Wants=network-online.target talkbench-secrets.service
+After=network-online.target talkbench-secrets.service
+
+[Service]
+User=talkbench
+Group=talkbench
+WorkingDirectory=/opt/talkbench/ai-ds-research/talk-bench-talkdesk
+Environment=HOME=/opt/talkbench
+Environment=MCP_ARGS=
+EnvironmentFile=/etc/talkbench/mcp-%i.env
+ExecStart=/bin/sh -c 'exec /opt/talkbench/.local/bin/uv run talkdesk-mcp-server --source "$MCP_SOURCE" --domain "$MCP_DOMAIN" --host 127.0.0.1 --port "$MCP_PORT" $MCP_ARGS'
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

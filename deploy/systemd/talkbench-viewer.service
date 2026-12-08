@@ -1,0 +1,27 @@
+# The viewer (FastAPI, port 8377). It also hosts the test scheduler and launches talk-bench tests as child
+# process groups (start_new_session), which outlive a restart of this unit: KillMode=process stops only uvicorn.
+# Config: the repo's .env (VIEWER_*, LLM keys; secrets merged in by talkbench-secrets) + /etc/talkbench/viewer.env
+# (uvicorn bind address only — anything in this unit's environment is inherited by every test).
+[Unit]
+Description=talkbench runs viewer
+Wants=network-online.target talkbench-secrets.service
+After=network-online.target talkbench-secrets.service
+
+[Service]
+User=talkbench
+Group=talkbench
+WorkingDirectory=/opt/talkbench/talkbench-runs-viewer
+Environment=HOME=/opt/talkbench
+Environment=PATH=/opt/talkbench/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/talkbench/viewer.env
+# --no-proxy-headers: request.client must stay the TCP peer (the proxy / ALB) for VIEWER_ADMIN_AUTH; see app/admin_auth.py
+ExecStart=/opt/talkbench/.local/bin/uv run --extra aws uvicorn app.main:app --no-proxy-headers
+KillMode=process
+Restart=on-failure
+RestartSec=5
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

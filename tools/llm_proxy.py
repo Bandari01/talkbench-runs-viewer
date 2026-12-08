@@ -280,7 +280,10 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--upstream", required=True, help="Azure OpenAI resource URL, e.g. https://<resource>.openai.azure.com")
     p.add_argument("--port", type=int, default=8399)
-    p.add_argument("--out", type=Path, default=Path(__file__).resolve().parent.parent / "data" / ".llm-calls")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="address to listen on; keep loopback unless the platform runs in another container/host")
+    p.add_argument("--out", type=Path, default=Path(__file__).resolve().parent.parent / "data" / ".llm-calls",
+                   help="where call records go; the viewer reads <VIEWER_DATA_DIR>/.llm-calls")
     p.add_argument("--keepalive", type=float, default=120.0,
                    help="seconds an idle pooled connection to Azure stays open (aiohttp's default is 15)")
     p.add_argument("--api-version", default="2025-03-01-preview",
@@ -292,9 +295,9 @@ def main() -> None:
                    help="at most this many calls waiting on Azure to accept them (0 = no limit); the rest queue in the proxy")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
-    print(f"LLM proxy on 127.0.0.1:{a.port} -> {a.upstream}, recording to {a.out}", flush=True)
+    print(f"LLM proxy on {a.host}:{a.port} -> {a.upstream}, recording to {a.out}", flush=True)
     web.run_app(make_app(a.upstream, a.out, a.api_version, a.keepalive, a.rate_limit_wait, a.max_inflight),
-                host="127.0.0.1", port=a.port, print=None)
+                host=a.host, port=a.port, print=None)
 
 
 if __name__ == "__main__":

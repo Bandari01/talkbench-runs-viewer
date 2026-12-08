@@ -41,6 +41,13 @@ checkout is touched: a copy still there (a run that can be resumed) stays, and t
 `data/.deleted_runs.json` so Sync sources skips it. Dropping the run in again, or a Run test job
 copying it (e.g. a resume), takes it off that list. A run a test is still writing cannot be deleted.
 
+## Deploying on Linux (EC2)
+
+`deploy/README.md`: systemd units for the viewer, the LLM proxy, talkdesk-mcp-server and ai-agent-system,
+secrets from SSM / Secrets Manager (`deploy/sync_secrets.py`), and `VIEWER_ADMIN_AUTH` (`app/admin_auth.py`),
+which lets signed-in admins use Settings / Provision / LLM calls through an ALB or an authenticating proxy
+(the default stays "localhost on this host only").
+
 ## Viewer
 
 ```bash

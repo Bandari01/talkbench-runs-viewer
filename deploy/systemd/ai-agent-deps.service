@@ -1,0 +1,21 @@
+# ai-agent-system's backing services from its own docker-compose.yml: two Postgres 17 (5432 metadata,
+# 5433 session), Kafka (9092), RustFS S3 (9002, console 9001) + the bucket init job. The api-gw contract
+# stub (Talkdesk registry) and wiremock-llm are left out. Data persists in the compose project's volumes.
+# The root .env of ai-agent-system (POSTGRES_*, RUSTFS_*) comes from talkbench-secrets.
+[Unit]
+Description=ai-agent-system backing services (docker compose)
+Requires=docker.service
+After=docker.service talkbench-secrets.service
+Wants=talkbench-secrets.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/talkbench/ai-agent-system
+ExecStart=/usr/bin/docker compose up -d --wait kafka agent_platform_metadata agent_platform_session rustfs
+ExecStartPost=/usr/bin/docker compose up rustfs-init
+ExecStop=/usr/bin/docker compose stop
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

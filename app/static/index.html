@@ -6455,6 +6455,8 @@ async function renderTest(params) {
 // talkbench.yaml fields changed (the server rewrites them in place, comments kept) or a YAML text.
 const setState = { meta: null, project: null, file: null, data: null, view: 'form', env: null, form: null };
 const SET_LOCAL_NOTE = 'Read-only here: settings can only be saved on the Mac that runs the viewer (open it at localhost). Secret values are never shown.';
+// admin_note: the server's own reason when VIEWER_ADMIN_AUTH lets signed-in admins in (deployed behind a proxy)
+const setLocalNote = d => d?.admin_note ? `Read-only here: ${d.admin_note} Secret values are never shown.` : SET_LOCAL_NOTE;
 // the talkbench.yaml blocks the form shows; the others (defaults, agent, custom_*) are edited as YAML
 const FORM_BLOCKS = ['simulator', 'evaluation', 'simulator_gate', 'mid_turn_speak_gate', 'terminal_hangup_gate', 'USE_S3_STORAGE_FOR_RESULTS'];
 const FIELD_HELP = {
@@ -6495,7 +6497,7 @@ async function renderSettings(params) {
   setView(`<div id="settingsPage">
     <div class="page-head"><h2>Settings</h2>
       <div class="muted" style="font-size:13px;margin-top:4px">The config files of the ai-ds-research checkout tests run in, and this viewer's own .env.</div></div>
-    ${meta.local ? '' : `<div class="notice warn" style="margin:0 0 14px">${esc(SET_LOCAL_NOTE)}</div>`}
+    ${meta.local ? '' : `<div class="notice warn" style="margin:0 0 14px">${esc(setLocalNote(meta))}</div>`}
     <div class="set-top"><div class="seg" id="setProjects">${projects.map(p =>
       `<button type="button" data-set-project="${esc(p.name)}">${esc(p.name === 'viewer' ? 'This viewer' : p.name)}</button>`).join('')}</div></div>
     <div class="card set-card">
@@ -6503,7 +6505,7 @@ async function renderSettings(params) {
       <div class="set-body" id="setBody"></div>
       <div class="set-foot"><span class="set-msg" id="setMsg"></span>
         <button class="navbtn" type="button" id="setDiscard">Discard</button>
-        <button class="btn primary" type="button" id="setSave"${meta.local ? '' : ` disabled title="${esc(SET_LOCAL_NOTE)}"`}>Save</button></div>
+        <button class="btn primary" type="button" id="setSave"${meta.local ? '' : ` disabled title="${esc(setLocalNote(meta))}"`}>Save</button></div>
     </div></div>`);
   await openSettingsFile(project.name, file, seq, true);
 }
@@ -6834,11 +6836,11 @@ async function renderProvision(params) {
   if (seq !== routeSeq) return;
   provState.data = d;
   provState.json = '';
-  const lock = d.local ? '' : ` disabled title="${esc(SET_LOCAL_NOTE)}"`;
+  const lock = d.local ? '' : ` disabled title="${esc(setLocalNote(d))}"`;
   setView(`<div id="provPage">
     <div class="page-head"><h2>Provision</h2>
       <div class="muted" style="font-size:13px;margin-top:4px">Create a Talkdesk Autopilot agent system from a talk-bench-talkdesk template, then point an agent config at it — the README's Step 3, without the terminals. Runs in <span class="mono">${esc(d.root)}</span>.</div></div>
-    ${d.local ? '' : `<div class="notice warn" style="margin:0 0 14px">Read-only here: servers and provisioning can only be started on the Mac that runs the viewer (open it at localhost).</div>`}
+    ${d.local ? '' : `<div class="notice warn" style="margin:0 0 14px">${d.admin_note ? `Read-only here: ${esc(d.admin_note)}` : 'Read-only here: servers and provisioning can only be started on the Mac that runs the viewer (open it at localhost).'}</div>`}
     <div class="card">
       <h3 class="step-h"><span class="step-n">1</span>MCP server</h3>
       <p class="muted" style="font-size:12.5px;margin:6px 0 12px">Talkdesk calls the domain's tools through this server's public (ngrok) URL, so it has to be up when you provision and while tests run. Its <span class="mono">--source</span> / <span class="mono">--domain</span> must match the test's.</p>
