@@ -190,6 +190,13 @@ The Settings page still edits `.env` files on the host; a key also kept in AWS i
   if wanted. The OpenSSL P-256 workaround should not be needed on EC2.
 - **Local Postgres/RustFS credentials** are only used between ai-agent-system and its own containers: generate new
   ones on the host (both `.env` files take the same values) instead of copying the Mac's.
+- **Agent systems and the LLM calls page on a fresh platform:** the database starts empty. The task-fix loop's
+  `local_init.py` (MCP record + empty agent system) and `staged_deploy_multi.py <template> <sid> <mid> <name> 99`
+  (with talk-bench-talkdesk's venv, `TD_API`, `TALKDESK_BEARER_TOKEN_FILE`, `TALKDESK_ACCOUNT_ID`,
+  `TALKDESK_MCP_URL=http://localhost:<mcp port>`) recreate one from a deployed template; Run test then lists it.
+  The LLM calls page's runtime models and per-call choices live in `~/.ai-agent-system-local/llm-calls.json` of
+  the service user (read at platform start; it names key variables such as `BASETEN_API_KEY`, never keys). The
+  page is admin-only, so on a host behind a public no-auth link it is used through the SSH tunnel.
 - **MCP server:** for the local ai-agent-system a plain `http://localhost:<port>` works (the platform's SSRF guard
   does not apply to MCP URLs). For the cloud Talkdesk platforms (QA/STG) the MCP URL must be public: keep
   `--ngrok` (`NGROK_AUTHTOKEN`), or publish it through the ALB on its own host/path **without** OIDC but with
