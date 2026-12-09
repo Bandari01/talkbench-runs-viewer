@@ -6129,6 +6129,26 @@ def _mcp_probe(url: str, timeout: float) -> dict[str, Any]:
     return {"ok": True, "name": name, "source": m[1] if m else None, "domain": m[2] if m else None}
 
 
+def _port_taken(port: int) -> bool:
+    """Something already accepts connections on 127.0.0.1:<port>."""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+def _next_mcp_port(servers: list[dict[str, Any]], start: int = 3030) -> int:
+    """The first port from 3030 up that neither an MCP server nor anything else holds: the
+    Provision page's default, so a second, third … server needs no port picking."""
+    used = {s["port"] for s in servers}
+    port = start
+    while port < start + 200 and (port in used or _port_taken(port)):
+        port += 1
+    return port
+
+
 def _mcp_servers() -> list[dict[str, Any]]:
     _td_refresh()
     by_pid = {j["pid"]: j for j in _td_jobs.values() if j["kind"] == "mcp" and j["status"] == "running"}
@@ -6191,10 +6211,12 @@ def api_talkdesk(request: Request):
               for s in _sample_configs(root) if str(s.get("module") or "").startswith("talkdesk_agent.")]
     env = _td_env_values(root)
     jobs = sorted((_td_public(j) for j in _td_jobs.values()), key=lambda j: j["started"], reverse=True)
+    servers = _mcp_servers()
     return {
         "local": _admin_allowed(request), "admin_note": _admin_note(), "root": str(root), "configs": configs, "templates": templates,
         "agent_samples": agents, "domains": _td_mcp_domains(root), "mcp_url": env.get("TALKDESK_MCP_URL"),
-        "has_ngrok_token": bool(env.get("NGROK_AUTHTOKEN")), "servers": _mcp_servers(), "jobs": jobs,
+        "has_ngrok_token": bool(env.get("NGROK_AUTHTOKEN")), "servers": servers, "next_port": _next_mcp_port(servers),
+        "jobs": jobs,
     }
 
 
@@ -6301,12 +6323,24 @@ def api_talkdesk_mcp_start(body: McpStartBody, request: Request):
     if not 1024 <= body.port <= 65535:
         raise HTTPException(status_code=400, detail="port must be between 1024 and 65535")
     running = _mcp_processes()
-    if any(s["port"] == body.port for s in running):
-        raise HTTPException(status_code=409, detail=f"an MCP server already listens on port {body.port} — stop it first")
+    # any number of servers may run side by side, one port each (one per domain is enough: a server keeps
+    # each conversation's DB apart); only the ngrok tunnel is one at a time, since every --ngrok server asks
+    # the same account for its one default domain
+    taken = next((s for s in running if s["port"] == body.port), None)
+    if taken:
+        raise HTTPException(status_code=409, detail=(
+            f"port {body.port} already serves {taken['source']} · {taken['domain']} — pick another port (next free: {_next_mcp_port(running)})"))
+    if _port_taken(body.port):
+        raise HTTPException(status_code=409, detail=(
+            f"port {body.port} is used by another program — pick another port (next free: {_next_mcp_port(running)})"))
     if body.ngrok and any(s["ngrok"] for s in running):
-        raise HTTPException(status_code=409, detail="an MCP server with an ngrok tunnel is running — stop it first")
+        raise HTTPException(status_code=409, detail=(
+            "an MCP server with an ngrok tunnel is already running — only one tunnel at a time; start this one "
+            "without --ngrok (enough for the local platform) or stop the other first"))
     cmd = [*_td_cli(root, "talkdesk-mcp-server"), "--source", body.source, "--domain", body.domain, "--port", str(body.port)]
-    job = _td_start("mcp", cmd + (["--ngrok"] if body.ngrok else []), root,
+    # without a tunnel only this host calls it: loopback, not the server's 0.0.0.0 default (ngrok keeps the
+    # default, its agent may dial localhost over IPv6)
+    job = _td_start("mcp", cmd + (["--ngrok"] if body.ngrok else ["--host", "127.0.0.1"]), root,
                     source=body.source, domain=body.domain, port=body.port, ngrok=body.ngrok)
     return {"job": _td_public(job)}
 

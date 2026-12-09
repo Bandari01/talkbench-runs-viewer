@@ -6938,7 +6938,30 @@ window.addEventListener('beforeunload', e => {
 });
 
 /* ---------- provision: MCP server → talkdesk-agent provision → agent config, in talk-bench-talkdesk ---------- */
-const provState = { data: null, json: '', cfgFile: '', cfgVersion: null, cfgText: '', checkSeq: 0, selected: null, logs: {} };
+const provState = { data: null, json: '', cfgFile: '', cfgVersion: null, cfgText: '', checkSeq: 0, selected: null, logs: {}, agentSystems: null };
+
+// which local-platform agent systems call each MCP port (their tools' baked-in mcp_server_url):
+// { port: [names] }, or null while the platform has not been asked / is not running here
+function mcpUsersByPort() {
+  if (!provState.agentSystems) return null;
+  const by = {};
+  for (const s of provState.agentSystems) for (const u of s.mcp_urls || []) {
+    try {
+      const url = new URL(u);
+      if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) (by[Number(url.port) || 80] ||= []).push(s.name || s.id);
+    } catch { /* not a URL */ }
+  }
+  return by;
+}
+
+async function loadProvAgentSystems(seq) {
+  try {
+    const r = await getJSON('/api/test/local_platform');
+    if (seq !== routeSeq) return;
+    provState.agentSystems = r.up && !r.error ? r.agent_systems : null;
+    renderProvRows();
+  } catch { /* no local platform: the column stays "—" */ }
+}
 const TD_PROJECT = 'talk-bench-talkdesk';
 const provDirty = () => { const ta = document.getElementById('provYaml'); return !!ta && ta.value !== provState.cfgText; };
 const platformBadge = p => p ? `<span class="badge ${p === 'PRD' ? 'fail' : 'na'}">${esc(p)}</span>` : '';
@@ -6955,15 +6978,16 @@ async function renderProvision(params) {
       <div class="muted" style="font-size:13px;margin-top:4px">Create a Talkdesk Autopilot agent system from a talk-bench-talkdesk template, then point an agent config at it — the README's Step 3, without the terminals. Runs in <span class="mono">${esc(d.root)}</span>.</div></div>
     ${d.local ? '' : `<div class="notice warn" style="margin:0 0 14px">${d.admin_note ? `Read-only here: ${esc(d.admin_note)}` : 'Read-only here: servers and provisioning can only be started on the Mac that runs the viewer (open it at localhost).'}</div>`}
     <div class="card">
-      <h3 class="step-h"><span class="step-n">1</span>MCP server</h3>
-      <p class="muted" style="font-size:12.5px;margin:6px 0 12px">Talkdesk calls the domain's tools through this server's public (ngrok) URL, so it has to be up when you provision and while tests run. Its <span class="mono">--source</span> / <span class="mono">--domain</span> must match the test's.</p>
-      <div class="table-wrap jobs-wrap"><table id="mcpTable" style="min-width:640px"><thead><tr><th>Serves</th><th>Port</th><th>Public URL</th><th>Up</th><th></th></tr></thead><tbody id="mcpRows"></tbody></table></div>
+      <h3 class="step-h"><span class="step-n">1</span>MCP servers</h3>
+      <p class="muted" style="font-size:12.5px;margin:6px 0 12px">The agent's tools call a talkdesk-mcp-server, so the one its agent system names has to be up when you provision and while tests run; its <span class="mono">--source</span> / <span class="mono">--domain</span> must match the test's. Run as many as you need side by side, one port each — one per domain is enough, since a server keeps every conversation's DB apart. The local platform calls <span class="mono">http://localhost:&lt;port&gt;</span>; QA/STG need the public <span class="mono">--ngrok</span> URL (one tunnel at a time). The port is baked into the agent system at provision, so start a server on the port its tools call.</p>
+      <div class="table-wrap jobs-wrap"><table id="mcpTable" style="min-width:760px"><thead><tr><th>Serves</th><th>Port</th><th>URL</th><th>Used by</th><th>Up</th><th></th></tr></thead><tbody id="mcpRows"></tbody></table></div>
       <div class="empty" id="mcpEmpty" hidden>No talkdesk-mcp-server is running.</div>
+      <h4 style="font-size:13px;margin:16px 0 0">Start another server</h4>
       <div class="form-grid">
         <div class="field"><label for="mcpSource">--source</label><select id="mcpSource">${Object.keys(d.domains).map(s => `<option>${esc(s)}</option>`).join('')}</select></div>
         <div class="field"><label for="mcpDomain">--domain</label><select id="mcpDomain"></select></div>
-        <div class="field"><label for="mcpPort">--port</label><input id="mcpPort" type="number" min="1024" max="65535" value="3030"></div>
-        <div class="field"><label>Tunnel</label><label class="check" style="padding-top:7px"><input type="checkbox" id="mcpNgrok" checked> --ngrok${d.has_ngrok_token ? '' : ' <span class="muted">(no NGROK_AUTHTOKEN in .env)</span>'}</label></div>
+        <div class="field"><label for="mcpPort">--port</label><input id="mcpPort" type="number" min="1024" max="65535" value="${d.next_port || 3030}"></div>
+        <div class="field"><label>Tunnel</label><label class="check" style="padding-top:7px"><input type="checkbox" id="mcpNgrok"> --ngrok <span class="muted">(QA/STG only)</span>${d.has_ngrok_token ? '' : ' <span class="muted">— no NGROK_AUTHTOKEN in .env</span>'}</label></div>
       </div>
       <div class="actions-row"><button class="btn" type="button" id="mcpStart"${lock}>${ICONS.play} Start server</button><span class="muted" style="font-size:12.5px" id="mcpStatus"></span></div>
       <div class="mcp-url">TALKDESK_MCP_URL in .env <span class="mono">${esc(d.mcp_url || 'not set')}</span>${d.mcp_url ? `<button class="navbtn" type="button" id="mcpCheck"${lock}>Check</button>` : ''}<span id="mcpCheckOut"></span>
@@ -6995,6 +7019,7 @@ async function renderProvision(params) {
     </div></div>`);
   fillMcpDomains();
   renderProvRows();
+  loadProvAgentSystems(seq);
   const first = d.configs.find(c => c.file === params.get('config')) || d.configs[0];
   if (first) await loadProvConfig(first.file, seq);
   if (seq !== routeSeq) return;
@@ -7035,11 +7060,15 @@ function renderProvRows() {
   const d = provState.data;
   provState.json = provRowsKey(d);
   const lock = d.local ? '' : ' disabled';
+  const users = mcpUsersByPort();
   document.getElementById('mcpRows').innerHTML = d.servers.map(s => `<tr>
     <td class="nowrap">${jobStatusHTML({ status: s.serving ? 'running' : 'starting' }).replace('starting', 'starting…')} <b>${esc(s.source)} · ${esc(s.domain)}</b>${
       s.job_id ? '' : '<div class="subscore">started outside the viewer</div>'}</td>
     <td>${s.port}</td>
-    <td class="mono" style="overflow-wrap:anywhere">${s.url ? esc(s.url) : s.ngrok ? `<span class="muted">${s.job_id ? 'waiting for ngrok…' : 'ngrok (see its terminal)'}</span>` : '<span class="muted">local only</span>'}</td>
+    <td class="mono" style="overflow-wrap:anywhere">${s.url ? `<div>${esc(s.url)}</div>` : s.ngrok
+      ? `<div class="muted">${s.job_id ? 'waiting for ngrok…' : 'ngrok (see its terminal)'}</div>` : ''}<div class="nowrap${s.ngrok ? ' subscore' : ''}">http://localhost:${s.port}</div></td>
+    <td>${users === null ? '<span class="muted">—</span>' : (users[s.port] || []).map(n => `<div>${esc(n)}</div>`).join('')
+      || '<span class="muted">no local agent system</span>'}</td>
     <td class="nowrap mcp-up" data-started="${s.started || ''}">${fmtElapsed(s.started)}</td>
     <td><div class="job-actions">${s.job_id ? `<button class="navbtn" type="button" data-mcp-log="${s.job_id}">Log</button>` : ''}<button class="navbtn" type="button" data-mcp-stop="${s.pgid}"${lock}>Stop</button></div></td></tr>`).join('');
   document.getElementById('mcpEmpty').hidden = !!d.servers.length;
@@ -7155,10 +7184,12 @@ document.addEventListener('click', async e => {
     try {
       const r = await postJSON('/api/talkdesk/mcp', { source: document.getElementById('mcpSource').value, domain: document.getElementById('mcpDomain').value,
         port: Number(document.getElementById('mcpPort').value), ngrok: document.getElementById('mcpNgrok').checked });
-      mcpSay('starting… (uv run takes a few seconds)');
+      mcpSay(`starting ${r.job.domain} on :${r.job.port}… (uv run takes a few seconds)`);
       provState.data.jobs.unshift(r.job);
       openMcpLog(r.job);
       await refreshProvision();
+      document.getElementById('mcpPort').value = provState.data.next_port || '';  // ready for the next one
+      document.getElementById('mcpNgrok').checked = false;
     } catch (err) { mcpSay('⚠ ' + err.message); }
     finally { setBusy(t, false); }
   } else if (t.dataset.mcpStop) {
