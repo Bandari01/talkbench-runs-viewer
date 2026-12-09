@@ -4,8 +4,10 @@ talk-bench tests to the LLM setup they ran with.
 
 The platform's dev-only API /dev/llm-calls does the work; this router forwards to it with the
 local JWT, and keeps a history of every change (data/.llm_call_config_history.jsonl) so each
-test of the local platform can show the models its calls used. Only the Mac that runs the viewer
-may use it: the page changes the local platform's behaviour.
+test of the local platform can show the models its calls used. Anyone who can open the viewer may
+read the page and point a call at one of the platform's existing models; adding, editing or removing a
+model is admin-only (h.is_admin / h.require_local), because a model's base_url and api_key_env decide
+where the platform sends which key — on a viewer behind a public link that would hand out the keys.
 
 A model with its own endpoint (base_url) would reach it directly, past tools/llm_proxy.py, so its calls would be
 missing from every trial's LLM call list. While the proxy is up, the page saves such a base URL as
@@ -50,7 +52,7 @@ def unvia(proxy: str, base_url: str | None) -> tuple[str | None, bool]:
 
 
 def build_router(h: SimpleNamespace) -> APIRouter:
-    """h: api (platform base URL), ensure_token() -> token file Path, require_local(request),
+    """h: api (platform base URL), ensure_token() -> token file Path, require_local(request), is_admin(request),
     jobs() -> list of test job dicts, public_job(job), data_dir, static_dir, is_local_job(job),
     proxy (tools/llm_proxy.py base URL), proxy_up() -> bool."""
     router = APIRouter()
@@ -130,7 +132,6 @@ def build_router(h: SimpleNamespace) -> APIRouter:
 
     @router.get("/api/llm-calls")
     def api_llm_calls(request: Request, recent: int = 100):
-        h.require_local(request)
         o = overview(max(0, min(recent, 500)))
         hist = history()
         if not hist:  # first visit: remember the setup the platform started with
@@ -147,14 +148,21 @@ def build_router(h: SimpleNamespace) -> APIRouter:
             out_jobs.append({**h.public_job(j), "llm_setup": setup and {k: setup.get(k) for k in ("at", "default_model", "calls", "models")},
                              "llm_changes_during": len(during)})
         return {"platform": h.api, "overview": o, "jobs": out_jobs, "proxy": h.proxy,
+                "local": h.is_admin(request), "calls_editable": True,
                 "history": [e for e in hist if e.get("action") != "observed"][-30:][::-1],
                 "now": datetime.now(timezone.utc).isoformat()}
 
     @router.put("/api/llm-calls/calls/{prompt_name}")
     async def api_set_call_model(prompt_name: str, request: Request):
-        h.require_local(request)
+        # open to every viewer user: it only picks among models the platform already has, so it cannot
+        # send a key anywhere new (adding or editing a model stays admin-only below)
         body = await request.json()
-        model = (body or {}).get("model") or None
+        model = (body if isinstance(body, dict) else {}).get("model") or None
+        if model is not None:
+            o = overview(0)
+            known = {m.get("key") for m in o.get("models", [])} | {o.get("default_model")}
+            if model not in known:
+                raise HTTPException(status_code=400, detail=f"unknown model {model!r}: pick one of the platform's models")
         call_platform("PUT", f"/calls/{quote(prompt_name, safe='')}", {"model": model})
         record("call", prompt_name, model)
         return {"ok": True}

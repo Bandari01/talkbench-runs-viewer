@@ -6339,7 +6339,7 @@ def _is_local_job(job: dict[str, Any]) -> bool:
 from app.llm_calls import build_router as _build_llm_calls_router  # noqa: E402
 
 app.include_router(_build_llm_calls_router(SimpleNamespace(
-    api=LOCAL_AGENT_API, ensure_token=_ensure_local_token, require_local=_require_local,
+    api=LOCAL_AGENT_API, ensure_token=_ensure_local_token, require_local=_require_local, is_admin=_admin_allowed,
     jobs=lambda: list(_jobs.values()), public_job=_public_job, is_local_job=_is_local_job,
     data_dir=DATA_DIR, static_dir=STATIC_DIR,
     proxy=LOCAL_LLM_PROXY, proxy_up=lambda: _tcp_open(LOCAL_LLM_PROXY, 1.0)[0],

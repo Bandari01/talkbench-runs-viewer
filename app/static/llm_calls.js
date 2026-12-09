@@ -52,7 +52,7 @@ function llmCallSelectHTML(c, d) {
   const follow = c.config_model ? `config: ${c.config_model}` : `default: ${d.overview.default_model}`;
   const opts = [`<option value="">${esc(follow)}</option>`]
     .concat(d.overview.models.map(m => `<option value="${esc(m.key)}"${c.runtime_model === m.key ? ' selected' : ''}>${esc(llmModelLabel(m))}</option>`));
-  return `<select class="llm-sel" data-llm-call="${esc(c.prompt_name)}" aria-label="Model of ${esc(c.prompt_name)}"${d.local === false ? ' disabled' : ''}>${opts.join('')}</select>`;
+  return `<select class="llm-sel" data-llm-call="${esc(c.prompt_name)}" aria-label="Model of ${esc(c.prompt_name)}"${d.calls_editable === false ? ' disabled' : ''}>${opts.join('')}</select>`;
 }
 
 function llmSourceBadge(c) {
@@ -203,7 +203,7 @@ function llmPageHTML(d) {
       <div class="llm-head-facts"><span>platform <span class="mono">${esc(d.platform)}</span></span><span>provider <span class="mono">${esc(o.model_provider)}</span></span>
         <span>default model <span class="mono">${esc(o.default_model)}</span></span><span>${overridden} of ${o.calls.length} calls on a chosen model</span>
         <span title="Page choices are kept here and applied again when the platform starts">saved in <span class="mono">${esc(o.runtime_file)}</span></span></div></div>
-    ${d.local === false ? '<div class="notice warn" style="margin:0 0 14px">Read-only here: open the viewer at localhost to change models.</div>' : ''}
+    ${d.local === false ? '<div class="notice" style="margin:0 0 14px">Pick a model for any call below. Adding, editing or removing a model (its endpoint and key) works only in the viewer opened at localhost.</div>' : ''}
     ${o.ai_platform ? '<div class="notice warn" style="margin:0 0 14px">The platform sends LLM calls through the AI Platform: per-call models are ignored until it calls OpenAI directly.</div>' : ''}
     <div id="llmRunning">${running.length ? `<div class="notice warn" style="margin:0 0 14px">${running.length} talk-bench test${running.length === 1 ? ' is' : 's are'} running on this platform — a model change applies to its next LLM calls, so its scenarios would mix two setups.</div>` : ''}</div>
     <div class="card table-card">
