@@ -1,0 +1,23 @@
+# Public link to the viewer through ngrok, as on the Mac (`ngrok http 8377 --url <domain>`): no auth in front,
+# anyone with the link sees the viewer; the admin endpoints still answer only requests that are not proxied
+# (ngrok's requests reach uvicorn from 127.0.0.1 but carry X-Forwarded-For, see app/admin_auth.py).
+# The authtoken lives in talkbench's ngrok config (`ngrok config add-authtoken`, ~/.config/ngrok/ngrok.yml);
+# the reserved domain is NGROK_URL in /etc/talkbench/ngrok.env. Only one agent may hold a domain: stop any other
+# tunnel on it (e.g. the Mac's) first, or the start fails with "endpoint already online".
+[Unit]
+Description=talkbench viewer public link (ngrok)
+After=network-online.target talkbench-viewer.service
+Wants=network-online.target
+
+[Service]
+User=talkbench
+Group=talkbench
+Environment=HOME=/opt/talkbench
+EnvironmentFile=/etc/talkbench/ngrok.env
+ExecStart=/usr/local/bin/ngrok http 127.0.0.1:8377 --url ${NGROK_URL} --log stdout --log-format logfmt
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
