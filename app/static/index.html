@@ -897,6 +897,11 @@
   #agentInfo.err { color: var(--fail); font-size: 12px; }
   .page-head { margin-bottom: 16px; }
   .page-head h2 { margin: 0; }
+  .owner-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+  .owner-head > .notice { flex-basis: 100%; }
+  .owner-field { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+  .owner-field label { color: var(--muted); }
+  .owner-field input { width: 180px; }
   .step-h { display: flex; align-items: center; gap: 8px; }
   .step-n {
     display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: none; border-radius: 50%;
@@ -5099,6 +5104,19 @@ const testState = {
 let testPollTimer = null;
 const jobScenarioIds = j => j.scenario_ids || [];
 const jobRunning = j => j.status === 'running' || j.status === 'cancelling';
+const jobActive = j => jobRunning(j) || j.status === 'queued';  // running, or waiting in the queue for a slot
+// who starts tests from this browser: no sign-in, just a name every test, resume and schedule carries
+const OWNER_KEY = 'viewer_owner';
+const ownerName = () => { try { return (localStorage.getItem(OWNER_KEY) || '').trim(); } catch (e) { return ''; } };
+// the name, or null after pointing the user at the empty field
+function requireOwner(statusEl) {
+  const name = (document.getElementById('ownerName')?.value || ownerName()).trim();
+  if (name) return name;
+  if (statusEl) statusEl.textContent = 'Enter your name at the top of the page first.';
+  const f = document.getElementById('ownerName');
+  if (f) { f.focus(); f.scrollIntoView({ behavior: smoothScroll(), block: 'center' }); }
+  return null;
+}
 
 const pickedScenarioIds = () => testState.catalog.filter(s => testState.picked.has(s.id)).map(s => s.id);
 
@@ -5835,6 +5853,7 @@ function jobStatusHTML(j) {
   const running = jobRunning(j);
   const cls = running ? 'running' : j.status === 'done' || j.status === 'error' ? j.status : '';
   const label = j.status === 'cancelling' ? 'stopping…'
+    : j.status === 'queued' ? `queued${j.queue_pos ? ` · #${j.queue_pos}` : ''}`
     : j.status === 'done' ? (j.score && j.score.passed === j.score.total ? 'all passed' : 'done')
     : j.status;
   // a running dot is recreated on every poll: start it at the shared phase so its pulse never restarts
@@ -5846,15 +5865,15 @@ function jobResultHTML(j) {
   return j.score
     ? `<span class="badge ${j.score.passed === j.score.total ? 'pass' : 'fail'}">${j.score.passed}/${j.score.total} · ${j.score.pct.toFixed(0)}%</span>`
     : j.error ? `<span class="badge fail" title="${esc(j.error)}">${esc(j.status === 'interrupted' ? 'interrupted' : 'error')}</span>`
-    : jobRunning(j) ? '<span class="muted">…</span>' : '<span class="muted">—</span>';
+    : jobActive(j) ? '<span class="muted">…</span>' : '<span class="muted">—</span>';
 }
 
 function jobRowHTML(j, resumable) {
-  const running = jobRunning(j), ids = jobScenarioIds(j);
+  const running = jobActive(j), ids = jobScenarioIds(j);
   const prog = j.progress?.total ? `${j.progress.done}/${j.progress.total}` : j.progress?.done ? String(j.progress.done) : '—';
   const actions = [
     `<button class="navbtn" type="button" data-job-log="${j.id}">Log</button>`,
-    running ? `<button class="navbtn" type="button" data-job-cancel="${j.id}">Stop</button>` : '',
+    running ? `<button class="navbtn" type="button" data-job-cancel="${j.id}"${j.status === 'queued' ? ' data-queued="1" title="Take it out of the queue"' : ''}>${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>` : '',
     j.run_path ? `<a class="navbtn" href="#/run/${encodeURIComponent(j.run_path)}">Open run</a>` : '',
     j.run_dir && !j.in_archive && (running || !j.run_path) ? `<button class="navbtn" type="button" data-job-sync="${j.id}" title="Copy the run directory into this archive now">${j.run_path ? 'Sync now' : 'Import'}</button>` : '',
     resumable.has(j.id) ? `<button class="navbtn" type="button" data-job-resume="${j.id}" title="talk-bench run --resume: ${
@@ -5865,6 +5884,7 @@ function jobRowHTML(j, resumable) {
   return `
   <tr class="${testState.selected === j.id ? 'tr-selected' : ''}">
     <td class="nowrap">${jobStatusHTML(j)}</td>
+    <td class="nowrap">${j.owner ? esc(j.owner) : '<span class="muted">—</span>'}</td>
     <td><b>${esc(j.agent_name)}</b><div class="subscore">${esc(shortModule(j.module))}${j.resume_of || j.cmd?.includes('--resume') ? ' · resume' : ''}</div>${
       j.scheduled_for ? `<div class="subscore" title="Scheduled for ${esc(fmtLocal(j.scheduled_for))} (${esc(BROWSER_TZ)})">scheduled · ${esc(j.schedule_name)}</div>` : ''}</td>
     <td class="nowrap">${esc(j.source)}${j.project_name && j.project_name !== 'talk-bench' ? `<div class="subscore">${esc(j.project_name)}</div>` : ''}${
@@ -5872,7 +5892,7 @@ function jobRowHTML(j, resumable) {
       j.speech_complexity ? `<div class="subscore">complexity ${esc(j.speech_complexity)}</div>` : ''}</td>
     <td class="nowrap">${esc(j.domain)} / ${esc(j.split)}${ids.length
       ? `<div class="subscore" title="${esc(ids.join(', '))}">${ids.length} scenario id${ids.length === 1 ? '' : 's'}</div>` : ''}</td>
-    <td class="nowrap"><span class="mono muted">${esc(fmtWhen(j.started))}</span><div class="subscore">${fmtElapsed(j.started, j.finished)}</div></td>
+    <td class="nowrap"><span class="mono muted">${esc(fmtWhen(j.started))}</span><div class="subscore">${j.status === 'queued' ? `waiting ${fmtElapsed(j.queued_at || j.started)}` : fmtElapsed(j.started, j.finished)}</div></td>
     <td class="nowrap">${prog}</td>
     <td>${jobResultHTML(j)}</td>
     <td><div class="job-actions">${actions}</div></td>
@@ -5885,14 +5905,14 @@ function renderJobRows() {
   const rows = document.getElementById('jobRows');
   if (!rows) return;
   // collapsed: the newest few, plus any older one that is still running or whose log is open
-  const collapsed = testState.jobs.filter((j, i) => i < JOBS_COLLAPSED || jobRunning(j) || j.id === testState.selected);
+  const collapsed = testState.jobs.filter((j, i) => i < JOBS_COLLAPSED || jobActive(j) || j.id === testState.selected);
   const hidden = testState.jobs.length - collapsed.length;
   // Resume sits on the newest test of each run dir, once it ended with scenarios left (errored ones count)
   const seen = new Set(), resumable = new Set();
   for (const j of testState.jobs) {
     if (!j.run_dir || seen.has(j.run_dir)) continue;
     seen.add(j.run_dir);
-    if (!jobRunning(j) && (j.status !== 'done' || j.errored)) resumable.add(j.id);
+    if (!jobActive(j) && (j.status !== 'done' || j.errored)) resumable.add(j.id);
   }
   rows.innerHTML = (testState.showAllJobs ? testState.jobs : collapsed).map(j => jobRowHTML(j, resumable)).join('');
   document.getElementById('jobsMoreWrap').hidden = !hidden;
@@ -5901,15 +5921,17 @@ function renderJobRows() {
   more.title = testState.showAllJobs ? 'Show fewer' : `Show all ${testState.jobs.length} tests`;
   more.setAttribute('aria-label', more.title);
   more.setAttribute('aria-expanded', testState.showAllJobs);
-  const running = testState.jobs.filter(jobRunning).length;
-  document.getElementById('jobsHint').textContent = running ? `${running} running` : '';
+  const running = testState.jobs.filter(jobRunning).length, queued = testState.jobs.filter(j => j.status === 'queued').length;
+  document.getElementById('jobsHint').textContent = running || queued
+    ? [`${running} running`, queued ? `${queued} queued` : '', testState.maxRunning ? `at most ${testState.maxRunning} at once, the rest wait their turn` : ''].filter(Boolean).join(' · ') : '';
   document.getElementById('jobsEmpty').hidden = !!testState.jobs.length;
 }
 
 async function refreshJobs(force) {
   const d = await getJSON('/api/test/jobs');
   const json = JSON.stringify(d.jobs);
-  const anyRunning = d.jobs.some(jobRunning);
+  const anyRunning = d.jobs.some(jobActive);
+  testState.maxRunning = d.max_running || null;
   if (!force && json === testState.jobsJSON && !anyRunning) return;  // elapsed time ticks while running
   // a job that just copied its run into the archive (or wrote more of it there) changes the run list and sidebar counts
   const synced = j => j.run_path ? `${j.id}:${j.synced_at}` : '';
@@ -5918,7 +5940,7 @@ async function refreshJobs(force) {
   // a test a schedule just started leaves the scheduled list
   const fromSchedule = d.jobs.some(j => j.scheduled_for && !testState.jobs.some(o => o.id === j.id));
   // a test that just ended may have left scenarios to resume, or finished the ones listed
-  const ended = testState.jobs.some(o => jobRunning(o) && d.jobs.some(j => j.id === o.id && !jobRunning(j)));
+  const ended = testState.jobs.some(o => jobActive(o) && d.jobs.some(j => j.id === o.id && !jobActive(j)));
   testState.jobsJSON = json;
   testState.jobs = d.jobs;
   renderJobRows();
@@ -5949,7 +5971,7 @@ function renderLogCard(d) {
   const setText = (id, t) => { const el = document.getElementById(id); if (el.textContent !== t) el.textContent = t; };  // unchanged text keeps the user's selection
   card.hidden = false;
   document.getElementById('logTitle').textContent = `${j.agent_name} · ${j.domain}/${j.split}`;
-  document.getElementById('logMeta').innerHTML = `${jobStatusHTML(j)} · ${fmtElapsed(j.started, j.finished)}`
+  document.getElementById('logMeta').innerHTML = `${jobStatusHTML(j)}${j.owner ? ` · by ${esc(j.owner)}` : ''} · ${fmtElapsed(j.started, j.finished)}`
     + (j.exit_code != null ? ` · exit ${j.exit_code}` : '')
     + (j.progress?.total ? ` · ${j.progress.done}/${j.progress.total} scenarios` : '')
     + (j.error ? ` · <span style="color:var(--fail)">${esc(j.error)}</span>` : '');
@@ -5957,11 +5979,11 @@ function renderLogCard(d) {
   document.getElementById('logRun').innerHTML = j.run_dir
     ? `Run directory <span class="mono">${esc(j.run_dir)}</span>`
       + (j.run_path ? ` · <a href="#/run/${encodeURIComponent(j.run_path)}">open in the viewer</a>${j.synced_at && !j.in_archive ? ` <span class="muted">(copied ${fmtElapsed(j.synced_at)} ago)</span>` : ''}`
-        : j.in_archive ? (jobRunning(j) ? ' · in the run list once a scenario starts' : ' · no scenario ran') : ' · not copied into the archive yet')
+        : j.in_archive ? (jobActive(j) ? ' · in the run list once a scenario starts' : ' · no scenario ran') : ' · not copied into the archive yet')
     : 'talk-bench has not created the run directory yet.';
   if (d.config_yaml != null) setText('logConfig', d.config_yaml);
   const pane = document.getElementById('logPane');
-  setText('logPane', testState.logText || '(no output yet)');
+  setText('logPane', testState.logText || (j.status === 'queued' ? `(queued${j.queue_pos ? ` · #${j.queue_pos}` : ''} — starts when a test slot frees up)` : '(no output yet)'));
   if (document.getElementById('logFollow').checked) pane.scrollTop = pane.scrollHeight;
 }
 
@@ -5997,19 +6019,22 @@ function testPayload() {
   if (!text.trim()) return null;
   const v = id => document.getElementById(id).value.trim();
   return { config_text: text, source: v('sSource'), domain: v('sDomain'), split: v('sSplit') || 'base', scenario_ids: pickedScenarioIds(), user_simulator: v('sUserSim'),
-    speech_complexity: v('sSource') === 'tau2' ? v('sComplexity') || null : null };
+    speech_complexity: v('sSource') === 'tau2' ? v('sComplexity') || null : null,
+    owner: (document.getElementById('ownerName')?.value || ownerName()).trim() };
 }
 
 async function startTest() {
   const status = document.getElementById('startStatus');
   const payload = testPayload();
   if (!payload) { status.textContent = 'The agent.yaml editor is empty.'; return; }
+  if (!payload.owner) { requireOwner(status); return; }
   const btn = document.getElementById('startTestBtn');
   setBusy(btn, true);
   status.textContent = 'starting…';
   try {
     const res = await postJSON('/api/test/jobs', payload);
-    status.textContent = `started ${res.job.agent_name} on ${res.job.domain}/${res.job.split}${res.job.user_simulator === 'tau2' ? ' with the τ² user simulator' : ''}`;
+    status.textContent = `${res.job.status === 'queued' ? 'queued' : 'started'} ${res.job.agent_name} on ${res.job.domain}/${res.job.split}${res.job.user_simulator === 'tau2' ? ' with the τ² user simulator' : ''}${
+      res.job.status === 'queued' ? ' — every test slot is busy, it starts when one frees up' : ''}`;
     await refreshJobs(true);
     selectJob(res.job.id);
   } catch (e) {
@@ -6072,7 +6097,7 @@ function updateResumeInfo() {
     r.has_results ? '' : 'no results.json yet',
     r.user_simulator === 'tau2' ? 'τ² user simulator' : '',
     r.in_archive ? `<a href="#/run/${encodeURIComponent(r.name)}">open the run</a>` : '',
-    r.running_job ? `<b>a test is running in it</b> — <a href="#" data-resume-log="${esc(r.running_job)}">show its log</a>` : '',
+    r.running_job ? `<b>a test is running or queued in it</b> — <a href="#" data-resume-log="${esc(r.running_job)}">show its log</a>` : '',
     resumeRecent(r) ? `<span style="color:var(--star)">files changed ${fmtElapsed(r.last_write)} ago — if talk-bench is still running it from a terminal, wait for that to end</span>` : '',
     r.scripted ? 'made with scripted_user_sim (removed) — cannot be resumed' : '',
   ].filter(Boolean).join(' · ');
@@ -6089,11 +6114,13 @@ async function startResume() {
   if (!r) return;
   if (resumeRecent(r) && !confirm(`This run's files changed ${fmtElapsed(r.last_write)} ago. If talk-bench is still running it outside this page, resuming now runs the same scenarios twice. Resume anyway?`)) return;
   const status = document.getElementById('resumeStatus'), btn = document.getElementById('resumeBtn');
+  const owner = requireOwner(status);
+  if (!owner) return;
   setBusy(btn, true);
   status.textContent = 'starting…';
   try {
-    const res = await postJSON('/api/test/resume_run', { name: r.name });
-    status.textContent = `resuming ${res.job.agent_name} on ${res.job.domain}/${res.job.split}`;
+    const res = await postJSON('/api/test/resume_run', { name: r.name, owner });
+    status.textContent = `${res.job.status === 'queued' ? 'queued a resume of' : 'resuming'} ${res.job.agent_name} on ${res.job.domain}/${res.job.split}`;
     await refreshJobs(true);
     selectJob(res.job.id);
     await refreshResumable().catch(() => {});
@@ -6168,6 +6195,7 @@ async function saveSchedule() {
   const status = document.getElementById('schStatus');
   const test = testPayload();
   if (!test) { status.textContent = 'The agent.yaml editor is empty.'; return; }
+  if (!test.owner) { requireOwner(status); return; }
   const runAt = fromLocalInput(document.getElementById('schAt').value);
   if (!Number.isFinite(runAt)) { status.textContent = 'Pick the date and time to start at.'; return; }
   const id = testState.editingSchedule;
@@ -6199,7 +6227,7 @@ async function editSchedule(id) {
 
 function schedStatusHTML(s) {
   if (s.error) return `<span class="badge fail" title="${esc(s.error)}">not started</span><div class="subscore" title="${esc(s.error)}">Edit… to fix it and pick a new time</div>`;
-  if (s.waiting) return `<span class="status-dot"></span>waiting<div class="subscore" title="${esc(s.waiting)}">for a free test slot</div>`;
+  if (s.waiting) return `<span class="status-dot"></span>waiting<div class="subscore" title="${esc(s.waiting)}">for room in the queue</div>`;
   const now = Date.now() / 1000;
   return s.run_at > now ? `<span class="status-dot"></span>pending<div class="subscore">in ${fmtElapsed(now, s.run_at)}</div>`
     : '<span class="status-dot"></span>starting…';
@@ -6209,7 +6237,7 @@ function schedRowHTML(s) {
   const t = s.test || {}, ids = (t.scenario_ids || []).length;
   return `
   <tr class="${testState.editingSchedule === s.id ? 'tr-selected' : ''}">
-    <td><b>${esc(s.name)}</b></td>
+    <td><b>${esc(s.name)}</b>${s.owner ? `<div class="subscore">by ${esc(s.owner)}</div>` : ''}</td>
     <td>${esc(s.agent_name)}<div class="subscore">${esc(shortModule(s.module))}</div></td>
     <td class="nowrap">${esc(t.domain)} / ${esc(t.split)}<div class="subscore">${esc(t.source)}${ids ? ` · ${ids} scenario id${ids === 1 ? '' : 's'}` : ''}${t.user_simulator === 'tau2' ? ' · τ² user' : ''}</div></td>
     <td class="nowrap"><span class="mono">${esc(fmtLocal(s.run_at))}</span></td>
@@ -6251,8 +6279,12 @@ async function renderTest(params) {
   const project = opts.project || null;
   setView(`
   <div class="crumbs"><a href="#">All runs</a> / Run test</div>
-  <div class="page-head">
+  <div class="page-head owner-head">
     <h2>Run a test</h2>
+    <div class="owner-field">
+      <label for="ownerName">Your name</label>
+      <input id="ownerName" type="text" maxlength="40" autocomplete="name" placeholder="shown on your tests" value="${esc(ownerName())}">
+    </div>
     ${project ? '' : `<div class="notice warn">No <b>talk-bench</b> checkout was found
       (looked for <code>talk-bench/</code> under <code>VIEWER_SOURCE_REPOS</code>, <code>~/GitHub/ai-ds-research</code> and <code>~/Documents/tau2-bench-fork/ai-ds-research</code>). Clone one to run tests.</div>`}
   </div>
@@ -6306,7 +6338,7 @@ async function renderTest(params) {
     <div class="list-meta"><span class="count">Tests started from here</span><span class="hint" id="jobsHint"></span></div>
     <div class="table-wrap jobs-wrap">
       <table id="jobsTable">
-        <thead><tr><th>Status</th><th>Agent</th><th>Source</th><th>Domain / split</th><th>Started (Beijing)</th><th>Progress</th><th>Result</th><th></th></tr></thead>
+        <thead><tr><th>Status</th><th>By</th><th>Agent</th><th>Source</th><th>Domain / split</th><th>Started (Beijing)</th><th>Progress</th><th>Result</th><th></th></tr></thead>
         <tbody id="jobRows"></tbody>
       </table>
     </div>
@@ -6450,6 +6482,11 @@ async function renderTest(params) {
   });
 
   document.getElementById('jobsMore').addEventListener('click', () => { testState.showAllJobs = !testState.showAllJobs; renderJobRows(); });
+  document.getElementById('ownerName').addEventListener('change', e => {
+    const v = e.target.value.trim().replace(/\s+/g, ' ');
+    e.target.value = v;
+    try { localStorage.setItem(OWNER_KEY, v); } catch (err) { /* private mode: lasts for this page */ }
+  });
   document.getElementById('jobsTable').addEventListener('click', async e => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -6457,13 +6494,18 @@ async function renderTest(params) {
     try {
       if (ds.jobLog) { selectJob(ds.jobLog); return; }
       if (ds.jobCancel) {
-        if (!confirm('Stop this test? talk-bench has no graceful stop — its process group is killed. The run can be resumed afterwards.')) return;
+        const j = testState.jobs.find(x => x.id === ds.jobCancel), me = ownerName();
+        const whose = j?.owner && j.owner !== me ? `This is ${j.owner}'s test. ` : '';
+        if (!confirm(ds.queued ? `${whose}Take this test out of the queue? It has not started.`
+          : `${whose}Stop this test? talk-bench has no graceful stop — its process group is killed. The run can be resumed afterwards.`)) return;
         await postJSON(`/api/test/jobs/${encodeURIComponent(ds.jobCancel)}/cancel`);
       } else if (ds.jobSync) {
         b.disabled = true;
         await postJSON(`/api/test/jobs/${encodeURIComponent(ds.jobSync)}/sync`);
       } else if (ds.jobResume) {
-        const r = await postJSON(`/api/test/jobs/${encodeURIComponent(ds.jobResume)}/resume`);
+        const owner = requireOwner(null);
+        if (!owner) return;
+        const r = await postJSON(`/api/test/jobs/${encodeURIComponent(ds.jobResume)}/resume`, { owner });
         await refreshJobs(true);
         selectJob(r.job.id);
         refreshResumable().catch(() => {});

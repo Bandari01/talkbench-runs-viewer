@@ -75,6 +75,7 @@ TS_RE = re.compile(r"(\d{8}T\d{6}Z)")
 async def _lifespan(_app: FastAPI):
     # scheduled tests start with the server, not on import (scripts may import this module)
     threading.Thread(target=_scheduler_loop, name="test-scheduler", daemon=True).start()
+    threading.Thread(target=_dispatcher_loop, name="test-queue", daemon=True).start()
     yield
 
 
@@ -2453,7 +2454,7 @@ def api_run_download(path: str = Query(...)):
 @app.delete("/api/run")
 def api_delete_run(path: str = Query(...)):
     run_dir = _data_dir_at_depth(path, 1, "run")
-    if any(j["status"] in ("running", "cancelling") and path in (j.get("run_path"), Path(j.get("run_dir") or "").name)
+    if any(j["status"] in _ACTIVE and path in (j.get("run_path"), Path(j.get("run_dir") or "").name)
            for j in list(_jobs.values())):
         raise HTTPException(status_code=409, detail="a test is still writing this run — stop it first")
     trash = DATA_DIR / f".deleting-{uuid.uuid4().hex[:12]}"
@@ -2640,7 +2641,7 @@ def _release_source(project: Path, run: Path, quiet_s: float = _QUIET_S) -> bool
     target = DATA_DIR / run.name
     if not (run / "results.json").is_file() or run.resolve() == target.resolve():
         return False
-    if any(j["status"] in ("running", "cancelling") and Path(j.get("run_dir") or "").name == run.name
+    if any(j["status"] in _ACTIVE and Path(j.get("run_dir") or "").name == run.name
            for j in list(_jobs.values())):
         return False
     if _resumable(project, run):
@@ -3463,14 +3464,21 @@ def api_translate_task(req: ReportRequest):
 # offered for the tests started here and for any run a checkout holds.
 
 JOBS_DIR = DATA_DIR / ".test_jobs"
-MAX_RUNNING_TESTS = 4
+# tests running at once, everyone's together; more wait in a first-come queue (status "queued")
+MAX_RUNNING_TESTS = max(1, int(os.environ.get("VIEWER_MAX_RUNNING_TESTS", "").strip() or 4))
+MAX_QUEUED_TESTS = 50
+MAX_OWNER_LEN = 40
+_RUNNING = ("running", "cancelling")
+_ACTIVE = ("queued", *_RUNNING)  # holds (or will hold) its run dir
 _LOG_CHUNK = 512_000  # bytes of log returned per poll
 _SNAPSHOT_INTERVAL_S = 90  # re-clone a running job's partial run dir into the archive this often
 _LIVE_REFRESH_S = 10  # re-read a run talk-bench writes straight into the archive this often
 
 _jobs: dict[str, dict[str, Any]] = {}
 _jobs_lock = threading.Lock()
-_start_lock = threading.Lock()  # held from the "may this test start?" checks until the job is in _jobs
+_start_lock = threading.Lock()  # held from the "may this test be queued?" checks until the job is in _jobs
+_dispatch_lock = threading.Lock()  # one dispatcher at a time: it alone moves queued tests to running
+_queue_wake = threading.Event()  # set when a slot may have freed up or a test was queued
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _AGENT_MODULE_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$")
@@ -4253,7 +4261,7 @@ def _new_job(**fields: Any) -> dict[str, Any]:
         "run_dir": None, "run_path": None, "synced_at": None, "in_archive": False,
         "progress": {"done": 0, "total": None}, "score": None, "errored": None, "error": None,
         "resume_of": None, "scenario_ids": [], "user_simulator": "talk_bench", "speech_complexity": None,
-        "schedule_name": None, "scheduled_for": None,
+        "schedule_name": None, "scheduled_for": None, "owner": "", "queued_at": None,
         **fields,
     }
 
@@ -4262,7 +4270,7 @@ def _start_job(job: dict[str, Any], cmd: list[str], root: Path, extra_env: dict[
     log_path = _job_dir(job["id"]) / "log.txt"
     with log_path.open("ab") as log:
         env_line = "".join(f"# {k}={v}\n" for k, v in (extra_env or {}).items())
-        header = f"$ cd {shlex.quote(str(root))} && {shlex.join(cmd)}\n{env_line}# started {job['created']}\n\n"
+        header = f"$ cd {shlex.quote(str(root))} && {shlex.join(cmd)}\n{env_line}# started {_now_iso()}\n\n"
         log.write(header.encode())
         log.flush()
         try:
@@ -4272,11 +4280,77 @@ def _start_job(job: dict[str, Any], cmd: list[str], root: Path, extra_env: dict[
             )
         except OSError as e:
             raise HTTPException(status_code=500, detail=f"could not start talk-bench: {e}")
-    job.update(pid=proc.pid, cmd=cmd, cwd=str(root))
+    with _jobs_lock:
+        job.update(pid=proc.pid, cmd=cmd, cwd=str(root))
+        _jobs[job["id"]] = job
+        stopped = job["status"] == "cancelling"  # Stop pressed while it was being started
+    if stopped:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    _save_job(job)
+    threading.Thread(target=_watch_job, args=(job["id"], proc), daemon=True).start()
+
+
+def _queued_tests() -> list[dict[str, Any]]:
+    """Queued tests, first come first."""
+    return sorted((j for j in list(_jobs.values()) if j["status"] == "queued"),
+                  key=lambda j: j.get("queued_at") or j.get("started") or 0)
+
+
+def _enqueue_job(job: dict[str, Any], cmd: list[str], root: Path, agent: dict[str, Any] | None) -> None:
+    """Record a test as queued (caller holds _start_lock); _dispatch_queue starts it once a slot is
+    free. The agent is kept in launch.json (not served) for the env it needs at start time."""
+    if len(_queued_tests()) >= MAX_QUEUED_TESTS:
+        raise HTTPException(status_code=409, detail=f"{MAX_QUEUED_TESTS} tests are already waiting — try again later")
+    job.update(status="queued", queued_at=time.time(), cmd=cmd, cwd=str(root))
+    _write_json(_job_dir(job["id"]) / "launch.json", {"agent": agent})
     with _jobs_lock:
         _jobs[job["id"]] = job
     _save_job(job)
-    threading.Thread(target=_watch_job, args=(job["id"], proc), daemon=True).start()
+
+
+def _fail_queued(job: dict[str, Any], error: str) -> None:
+    with _jobs_lock:
+        job.update(status="error", error=error[:400], finished=time.time())
+    _save_job(job)
+
+
+def _dispatch_queue() -> None:
+    """Start queued tests, oldest first, while fewer than MAX_RUNNING_TESTS run. The only
+    place a test starts, so the slot count cannot race."""
+    with _dispatch_lock:
+        while _running_tests() < MAX_RUNNING_TESTS:
+            queued = _queued_tests()
+            if not queued:
+                return
+            job = queued[0]
+            try:
+                launch = _load_json(_job_dir(job["id"]) / "launch.json")
+                agent = launch.get("agent") if isinstance(launch, dict) else None
+                extra_env = _agent_env(agent)  # may sign a new local token
+                if extra_env:
+                    _check_local_platform_up(agent)
+                with _jobs_lock:
+                    if job["status"] != "queued":  # cancelled meanwhile
+                        continue
+                    job.update(status="running", started=time.time())
+                _start_job(job, job["cmd"], Path(job["cwd"]), extra_env)
+            except HTTPException as e:
+                _fail_queued(job, str(e.detail))
+            except Exception as e:  # one broken test must not hold up the queue
+                _fail_queued(job, repr(e))
+
+
+def _dispatcher_loop() -> None:
+    while True:
+        _queue_wake.wait(5)
+        _queue_wake.clear()
+        try:
+            _dispatch_queue()
+        except Exception as e:
+            print(f"test queue: {e!r}", flush=True)
 
 
 def _ingest_log(job: dict[str, Any], log_path: Path) -> None:
@@ -4448,6 +4522,7 @@ def _watch_job(job_id: str, proc: subprocess.Popen | None) -> None:
     except Exception as e:
         job["error"] = ((job.get("error") or "") + f" · archive sync failed: {e}").strip(" ·")
     _save_job(job)
+    _queue_wake.set()  # a slot is free
 
 
 def _recover_jobs() -> None:
@@ -4498,12 +4573,31 @@ class TestJobBody(BaseModel):
     scenario_ids: list[str] = []  # optional --scenario-ids; empty = the whole split
     user_simulator: str = "talk_bench"  # talk_bench | tau2 (voice agents only)
     speech_complexity: str | None = None  # --speech-complexity, tau2 source only
+    owner: str = ""  # who started it, as typed on the page (no sign-in: a label, not a check)
+
+
+class OwnerBody(BaseModel):
+    owner: str = ""
+
+
+def _owner(name: str | None) -> str:
+    """The name a test is recorded under; every test started from the page carries one."""
+    name = " ".join(str(name or "").split())
+    if not name:
+        raise HTTPException(status_code=400, detail="enter your name at the top of the Run test page first")
+    if len(name) > MAX_OWNER_LEN:
+        raise HTTPException(status_code=400, detail=f"the name must be at most {MAX_OWNER_LEN} characters")
+    return name
 
 
 @app.get("/api/test/jobs")
 def api_test_jobs():
     jobs = sorted(list(_jobs.values()), key=lambda j: j.get("started") or 0, reverse=True)
-    return {"jobs": [_public_job(j) for j in jobs[:200]]}
+    pos = {j["id"]: i + 1 for i, j in enumerate(_queued_tests())}
+    return {
+        "jobs": [dict(_public_job(j), **({"queue_pos": pos[j["id"]]} if j["id"] in pos else {})) for j in jobs[:200]],
+        "max_running": MAX_RUNNING_TESTS,
+    }
 
 
 def _prepare_test(body: TestJobBody) -> dict[str, Any]:
@@ -4548,17 +4642,14 @@ def _prepare_test(body: TestJobBody) -> dict[str, Any]:
 
 
 def _running_tests() -> int:
-    return sum(1 for j in list(_jobs.values()) if j["status"] in ("running", "cancelling"))
+    return sum(1 for j in list(_jobs.values()) if j["status"] in _RUNNING)
 
 
 def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
-    """Start a test _prepare_test checked; fields go into the job record."""
-    extra_env = _agent_env(t["agent"])  # before the lock: may sign a new local token
-    if extra_env:
-        _check_local_platform_up(t["agent"])
+    """Queue a test _prepare_test checked (it starts at once when a slot is free); fields go into the job record."""
+    if _is_local_platform(t["agent"]):
+        _check_local_platform_up(t["agent"])  # fail now, not when its turn comes
     with _start_lock:
-        if _running_tests() >= MAX_RUNNING_TESTS:
-            raise HTTPException(status_code=409, detail=f"{MAX_RUNNING_TESTS} tests are already running — wait for one to finish")
         root, agent = t["root"], t["agent"]
         job = _new_job(
             project=str(root), project_name=root.name, runs_root=str(DATA_DIR), in_archive=True,
@@ -4582,7 +4673,8 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
         local_config = _local_project_config(agent) if t["user_simulator"] == "talk_bench" else None
         if local_config:
             cmd += ["--project-config", local_config]
-        _start_job(job, cmd, root, extra_env)
+        _enqueue_job(job, cmd, root, agent)
+    _dispatch_queue()
     return job
 
 
@@ -4591,8 +4683,9 @@ def api_start_test(body: TestJobBody):
     """Start `talk-bench run --config <agent.yaml> --domain X --split Y --source S
     [--scenario-ids a,b] [--speech-complexity <preset>]` in the checkout whose workspace
     provides the agent module — through tau2_user_sim/launch.py when the tau2 user
-    simulator is picked."""
-    return {"job": _public_job(_launch_test(_prepare_test(body)))}
+    simulator is picked. Queued while MAX_RUNNING_TESTS tests run."""
+    owner = _owner(body.owner)
+    return {"job": _public_job(_launch_test(_prepare_test(body), owner=owner))}
 
 
 @app.get("/api/test/jobs/{job_id}")
@@ -4683,7 +4776,16 @@ def api_export_test_log(job_id: str):
 @app.post("/api/test/jobs/{job_id}/cancel")
 def api_cancel_test(job_id: str):
     job = _get_job(job_id)
-    if job["status"] not in ("running", "cancelling"):
+    with _jobs_lock:
+        if job["status"] == "queued":  # never started: just leaves the queue
+            job.update(status="cancelled", finished=time.time())
+            queued = True
+        else:
+            queued = False
+    if queued:
+        _save_job(job)
+        return {"job": _public_job(job)}
+    if job["status"] not in _RUNNING:
         raise HTTPException(status_code=409, detail="this test is not running")
     own = _job_pid_alive(job)  # before cancelling: a reused pid belongs to another program
     job["status"] = "cancelling"
@@ -4714,14 +4816,11 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
     The run dir is absolute, so the cwd only has to be able to import the agent."""
     rc = _load_json(Path(run_dir) / "run_config.json")  # the agent the run recorded (what --resume uses)
     agent = ((rc or {}).get("run_config") or {}).get("agent_config") if isinstance(rc, dict) else None
-    extra_env = _agent_env(agent)
-    if extra_env:
+    if _is_local_platform(agent):
         _check_local_platform_up(agent)
     with _start_lock:
-        if any(j["status"] in ("running", "cancelling") and j.get("run_dir") == run_dir for j in list(_jobs.values())):
-            raise HTTPException(status_code=409, detail="a test is already running in this run directory")
-        if _running_tests() >= MAX_RUNNING_TESTS:
-            raise HTTPException(status_code=409, detail=f"{MAX_RUNNING_TESTS} tests are already running — wait for one to finish")
+        if any(j["status"] in _ACTIVE and j.get("run_dir") == run_dir for j in list(_jobs.values())):
+            raise HTTPException(status_code=409, detail="a test is already running or queued in this run directory")
         if not (root / "pyproject.toml").is_file():
             raise HTTPException(status_code=404, detail="the checkout this test ran in is gone")
         # a resumed run keeps the user simulator its first scenarios ran with
@@ -4733,18 +4832,20 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
         _job_dir(job["id"]).mkdir(parents=True, exist_ok=True)
         if config_text:
             (_job_dir(job["id"]) / "agent.yaml").write_text(config_text)
-        _start_job(job, [*launcher, "run", "--resume", run_dir], root, extra_env)
+        _enqueue_job(job, [*launcher, "run", "--resume", run_dir], root, agent)
+    _dispatch_queue()
     return job
 
 
 @app.post("/api/test/jobs/{job_id}/resume")
-def api_resume_test(job_id: str):
+def api_resume_test(job_id: str, body: OwnerBody | None = None):
     """`talk-bench run --resume <run dir>`: redo errored / unfinished scenarios of a test
     and merge into the same results.json. Runs in the checkout the agent module belongs
     to, which may differ from where an old job was recorded."""
+    owner = _owner(body.owner if body else "")
     parent = _get_job(job_id)
-    if parent["status"] in ("running", "cancelling"):
-        raise HTTPException(status_code=409, detail="this test is still running")
+    if parent["status"] in _ACTIVE:
+        raise HTTPException(status_code=409, detail="this test is still running or queued")
     run_dir = parent.get("run_dir")
     if not run_dir or not (Path(run_dir) / "run_config.json").is_file():
         raise HTTPException(status_code=409, detail="this test left no resumable run directory")
@@ -4755,7 +4856,7 @@ def api_resume_test(job_id: str):
     config = _job_dir(parent["id"]) / "agent.yaml"
     job = _launch_resume(
         run_dir, root, parent.get("user_simulator") or "talk_bench",
-        config.read_text() if config.is_file() else None, resume_of=parent["id"],
+        config.read_text() if config.is_file() else None, resume_of=parent["id"], owner=owner,
         **{k: parent.get(k) for k in (
             "runs_root", "agent_name", "module", "source", "domain", "split", "scenario_ids", "speech_complexity",
         )},
@@ -4863,7 +4964,7 @@ def _resume_state(project: Path, run_dir: Path) -> dict[str, Any] | None:
     redo = max(planned - finished, 0) if planned is not None else len(sessions) - finished
     scored = bool(results and results.get("talk_bench_evaluation_complete"))
     running = next((j["id"] for j in list(_jobs.values())
-                    if j["status"] in ("running", "cancelling") and j.get("run_dir") == str(run_dir)), None)
+                    if j["status"] in _ACTIVE and j.get("run_dir") == str(run_dir)), None)
     try:
         runs_in = _test_project_root(agent["module"])  # where --resume will run: the module's checkout
     except HTTPException:
@@ -4912,6 +5013,7 @@ def _resumable(project: Path, run_dir: Path) -> bool:
 
 class ResumeRunBody(BaseModel):
     name: str  # run directory name, the same in the checkout's data/runs and in the archive
+    owner: str = ""
 
 
 @app.post("/api/test/resume_run")
@@ -4919,6 +5021,7 @@ def api_resume_run(body: ResumeRunBody):
     """`talk-bench run --resume <run dir>` for a run in a checkout or the archive, wherever
     it was started from: the run dir's run_config.json says what to run (agent, task set),
     so nothing else is passed. Runs in the checkout the agent module belongs to."""
+    owner = _owner(body.owner)
     found = _find_source_run(body.name)
     if not found:
         raise HTTPException(
@@ -4940,7 +5043,7 @@ def api_resume_run(body: ResumeRunBody):
                  key=lambda j: j.get("started") or 0, default=None)
     job = _launch_resume(
         st["run_dir"], Path(st["project"]), st["user_simulator"], config_text,
-        resume_of=parent["id"] if parent else None, runs_root=str(run_dir.parent),
+        resume_of=parent["id"] if parent else None, runs_root=str(run_dir.parent), owner=owner,
         agent_name=st["agent_name"], module=st["module"], source=st["source"], domain=st["domain"],
         split=st["split"], scenario_ids=st["scenario_ids"], speech_complexity=st["speech_complexity"],
     )
@@ -4963,7 +5066,7 @@ def api_sync_test(job_id: str):
 @app.delete("/api/test/jobs/{job_id}")
 def api_delete_test(job_id: str):
     job = _get_job(job_id)
-    if job["status"] in ("running", "cancelling"):
+    if job["status"] in _ACTIVE:
         raise HTTPException(status_code=409, detail="stop the test before removing it")
     with _jobs_lock:
         _jobs.pop(job_id, None)
@@ -4980,7 +5083,7 @@ def api_delete_test(job_id: str):
 # schedule's name and time, and the schedule is removed.
 #   - missed while the viewer was stopped or the Mac asleep, it starts as soon as the
 #     viewer is back
-#   - while MAX_RUNNING_TESTS tests run, it waits for a free slot
+#   - while MAX_RUNNING_TESTS tests run, it joins the queue like a Start test click
 #   - if it cannot start (the YAML no longer loads, the checkout is gone), it stays in the
 #     list with the error until it is edited or deleted
 # Schedules live in <data dir>/.test_schedules.json, changed under an flock so a second
@@ -5028,11 +5131,12 @@ def _scheduler_tick() -> None:
         for s in list(schedules):
             if s.get("error") or now < s["run_at"]:
                 continue
-            if _running_tests() >= MAX_RUNNING_TESTS:
-                s["waiting"] = f"{MAX_RUNNING_TESTS} tests are already running"
-                continue  # starts as soon as a slot frees up
+            if len(_queued_tests()) >= MAX_QUEUED_TESTS:
+                s["waiting"] = f"{MAX_QUEUED_TESTS} tests are already waiting"
+                continue  # queued as soon as there is room
             try:
-                _launch_test(_prepare_test(TestJobBody(**s["test"])), schedule_name=s["name"], scheduled_for=s["run_at"])
+                _launch_test(_prepare_test(TestJobBody(**s["test"])), owner=s.get("owner") or "",
+                             schedule_name=s["name"], scheduled_for=s["run_at"])
             except HTTPException as e:
                 s["error"] = str(e.detail)[:400]
             except Exception as e:  # a broken schedule must not stop the others
@@ -5059,6 +5163,7 @@ class ScheduleBody(BaseModel):
 
 
 def _schedule_fields(body: ScheduleBody) -> dict[str, Any]:
+    owner = _owner(body.test.owner)
     now = time.time()
     if not now < body.run_at <= now + MAX_SCHEDULE_AHEAD_S:
         raise HTTPException(status_code=400, detail="pick a start time in the future, at most a year ahead")
@@ -5067,7 +5172,7 @@ def _schedule_fields(body: ScheduleBody) -> dict[str, Any]:
     if len(name) > 120:
         raise HTTPException(status_code=400, detail="the name must be at most 120 characters")
     return {
-        "name": name, "run_at": body.run_at,
+        "name": name, "run_at": body.run_at, "owner": owner,
         "agent_name": t["agent"]["name"], "module": t["agent"]["module"],
         "test": {
             k: t[k] for k in
