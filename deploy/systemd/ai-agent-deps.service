@@ -13,7 +13,8 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/talkbench/ai-agent-system
 ExecStart=/usr/bin/docker compose up -d --wait kafka agent_platform_metadata agent_platform_session rustfs
-ExecStartPost=/usr/bin/docker compose up rustfs-init
+# rustfs-init creates the bucket and then idles on `tail -f /dev/null`, so start it detached.
+ExecStartPost=/usr/bin/docker compose up -d --no-deps rustfs-init
 ExecStop=/usr/bin/docker compose stop
 TimeoutStartSec=300
 

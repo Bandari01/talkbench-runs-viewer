@@ -2,7 +2,10 @@
 # JWT (_DEV_MP_JWT_VERIFY_*) and serves /dev/llm-calls for the viewer's LLM calls page. JDK 25 + Maven 3.9.
 # Config: virtual-agent-fulfillment-server-quarkus/.env (secrets from talkbench-secrets). Maven reads the
 # Nexus credentials REGISTRY_USERNAME / REGISTRY_PASSWORD from /var/lib/talkbench/secrets/maven.env;
-# drop them and add -o to MAVEN_ARGS to build offline from a copied ~/.m2/repository.
+# drop them and add -o to MAVEN_ARGS to build offline from a copied ~/.m2/repository. Where Nexus is
+# unreachable, a drop-in can point MAVEN_SETTINGS at a settings file whose mirror is Maven Central and add
+# -Daether.enhancedLocalRepository.trackingFilename=some_dummy_file_name to MAVEN_ARGS so the copied
+# internal artifacts resolve regardless of the repository they were first downloaded from.
 # -Ddebug=false: dev mode would otherwise open a JDWP debug port (5005).
 [Unit]
 Description=ai-agent-system (Quarkus dev mode)
@@ -18,8 +21,12 @@ Environment=HOME=/opt/talkbench
 Environment=JAVA_HOME=/usr/lib/jvm/java-25-amazon-corretto
 Environment=PATH=/usr/lib/jvm/java-25-amazon-corretto/bin:/opt/maven/bin:/usr/local/bin:/usr/bin:/bin
 Environment=MAVEN_ARGS=
+Environment=MAVEN_SETTINGS=settings.xml
 EnvironmentFile=-/var/lib/talkbench/secrets/maven.env
-ExecStart=/bin/sh -c 'exec mvn -B $MAVEN_ARGS -s settings.xml compile quarkus:dev -pl virtual-agent-fulfillment-server-quarkus -Dquarkus.console.enabled=false -Dquarkus.analytics.disabled=true -Ddebug=false < /dev/null'
+# Dev mode with -pl only reads the sibling modules' target/classes, and their beans are found through the
+# Jandex index that process-classes writes; build them first so a fresh checkout or a pull works.
+ExecStartPre=/bin/sh -c 'exec mvn -B -q $MAVEN_ARGS -s $MAVEN_SETTINGS -DskipTests process-classes -pl virtual-agent-fulfillment-server-quarkus -am < /dev/null'
+ExecStart=/bin/sh -c 'exec mvn -B $MAVEN_ARGS -s $MAVEN_SETTINGS compile quarkus:dev -pl virtual-agent-fulfillment-server-quarkus -Dquarkus.console.enabled=false -Dquarkus.analytics.disabled=true -Ddebug=false < /dev/null'
 Restart=on-failure
 RestartSec=15
 TimeoutStartSec=600

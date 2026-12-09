@@ -165,7 +165,16 @@ The Settings page still edits `.env` files on the host; a key also kept in AWS i
 
 - **Build:** JDK 25, Maven 3.9, Quarkus 3.40. The build needs Talkdesk's Nexus (`settings.xml` server `td`,
   `REGISTRY_USERNAME`/`REGISTRY_PASSWORD` → `maven.env`); reachable from EC2 only with network access to Nexus
-  (VPN/peering). Otherwise copy `~/.m2/repository` (~1.8 GB) and set `MAVEN_ARGS=-o` in the unit.
+  (VPN/peering). Otherwise copy `~/.m2/repository` (~1.8 GB) and set `MAVEN_ARGS=-o` in the unit. A Mac's
+  repository lacks the Linux native jars (e.g. `brotli4j:native-linux-x86_64`), so offline fails on a fresh Linux
+  host; the first EC2 host (Dec 2026) uses a drop-in instead — a settings file mirroring `*` to Maven Central
+  (`MAVEN_SETTINGS`) plus `-nsu -Daether.enhancedLocalRepository.trackingFilename=some_dummy_file_name` in
+  `MAVEN_ARGS`, so the copied internal artifacts resolve and only public ones are downloaded.
+  The unit's `ExecStartPre` runs `process-classes -am` first: dev mode with `-pl` finds the sibling modules' beans
+  only through their `target/classes/META-INF/jandex.idx`.
+- **No Docker for Quarkus Dev Services:** `talkbench` is not in the `docker` group (root-equivalent), so set
+  `QUARKUS_OBSERVABILITY_ENABLED=false` and `QUARKUS_DEVSERVICES_ENABLED=false` in a drop-in — otherwise startup
+  fails on `grafana.endpoint`, which the Grafana LGTM dev service supplies on the Mac.
   The `api-gw` stub image is in Talkdesk's registry and is not started (dev mode does not need it).
 - **Module `.env` on the host:** `OPENAI_API_BASE=http://127.0.0.1:8399/` (through the proxy, as on the Mac),
   `_DEV_MP_JWT_VERIFY_PUBLICKEY_LOCATION=/var/lib/talkbench/local-jwt/publicKey.pem`, `_ALGORITHM=RS256`,
@@ -179,6 +188,8 @@ The Settings page still edits `.env` files on the host; a key also kept in AWS i
   key (the caller's passes through, never written) and records to `/var/lib/talkbench/data/.llm-calls`, where the
   viewer's LLM call views read. On the Mac 8399 currently chains to an 8398 proxy; do the same with a second instance
   if wanted. The OpenSSL P-256 workaround should not be needed on EC2.
+- **Local Postgres/RustFS credentials** are only used between ai-agent-system and its own containers: generate new
+  ones on the host (both `.env` files take the same values) instead of copying the Mac's.
 - **MCP server:** for the local ai-agent-system a plain `http://localhost:<port>` works (the platform's SSRF guard
   does not apply to MCP URLs). For the cloud Talkdesk platforms (QA/STG) the MCP URL must be public: keep
   `--ngrok` (`NGROK_AUTHTOKEN`), or publish it through the ALB on its own host/path **without** OIDC but with
@@ -206,5 +217,8 @@ The Settings page still edits `.env` files on the host; a key also kept in AWS i
    `/dev/llm-calls` endpoint must be in the checked-out branch.
 8. Decide who replaces the public ngrok link for reviewers (SSO accounts), and turn the Mac viewer/ngrok off after the
    switch so two schedulers don't run the same scheduled tests.
-9. First boot checks: `systemctl status talkbench-*`, `journalctl -u ai-agent-system -f`, the Run test page's local
+9. Access with no public IP and no VPN route: an EC2 Instance Connect Endpoint in the VPC and
+   `ssh -o ProxyCommand="aws ec2-instance-connect open-tunnel --instance-id <id> --instance-connect-endpoint-id <eice>" ec2-user@<id>`
+   (SG: tcp 22 from the endpoint's SG); `-L 8377:localhost:8377` to open the viewer.
+10. First boot checks: `systemctl status talkbench-*`, `journalctl -u ai-agent-system -f`, the Run test page's local
    platform status (platform / token / proxy / MCP rows), one short local test, then the LLM calls page as an admin.
