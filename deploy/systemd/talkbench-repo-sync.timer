@@ -1,0 +1,11 @@
+[Unit]
+Description=talkbench: keep the checkouts current (every 10 minutes)
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -204,6 +204,27 @@ The Settings page still edits `.env` files on the host; a key also kept in AWS i
 - **talk-bench:** Python 3.12 via uv, torch CPU wheels from the pytorch-cpu index, the speechbrain model in
   `pretrained_models/` (copy it or let it download), Azure Speech SDK needs `alsa-lib`/`libasound2` + OpenSSL.
 
+## 6b. Keeping the checkouts current
+
+`deploy/repo_sync.py` fast-forwards each checkout to its upstream branch: fetch, then `--ff-only`. Uncommitted
+local edits stay: untouched files are left alone; edits to files the update also changes are carried over with
+`--autostash` only after `git merge-tree` shows they merge cleanly. Local commits, a conflicting carry-over or an
+untracked file in the way → that checkout is skipped and reported, never forced.
+
+- **EC2:** `talkbench-repo-sync.timer` (every 10 min) runs it for the viewer, ai-ds-research and ai-agent-system as
+  `talkbench`, then restarts what changed: the viewer for `app/`/deps, `talkbench-llm-proxy@*` for the proxy,
+  `talkbench-mcp@*` for talk-bench code, `ai-agent-system` for any change there (dev-mode hot reload is not dependable
+  across many commits). Restarts that would cut a running test (MCP, proxy, platform) wait for the next run.
+  Status and deferred restarts: `/var/lib/talkbench/repo-sync.json`; log: `journalctl -u talkbench-repo-sync`.
+  The private Talkdesk repos need GitHub read access: a token in talkbench's git credential store
+  (`git config --global credential.https://github.com.helper "store --file=/opt/talkbench/.config/git/credentials"`,
+  file mode 600, line `https://x-access-token:<token>@github.com`). Replace it there when the token changes.
+  The systemd units themselves are not reinstalled automatically: after a change in `deploy/systemd/`, copy and
+  `systemctl daemon-reload` by hand.
+- **Mac:** `deploy/launchd/com.talkbench.repo-sync.plist` (every 15 min, no restarts, a notification when a checkout
+  is skipped); log `~/Library/Logs/talkbench-repo-sync.log`. The Mac viewer still needs a manual restart after an
+  update that touches `app/`.
+
 ## 7. Still to do by hand
 
 1. AWS account/VPC choice, the instance (+ instance profile/IAM role with the read-only secret permissions above),

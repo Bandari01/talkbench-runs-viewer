@@ -1,0 +1,16 @@
+# Fast-forwards the three checkouts (viewer, ai-ds-research, ai-agent-system) to their upstream branch and
+# restarts the services whose code changed; see deploy/repo_sync.py for what it will and won't touch.
+# Runs as root only to call systemctl; every git command runs as talkbench (runuser). GitHub access for the
+# private Talkdesk repos comes from talkbench's git credential store (deploy/README.md, "Keeping checkouts current").
+# Status + deferred restarts: /var/lib/talkbench/repo-sync.json. Triggered by talkbench-repo-sync.timer.
+[Unit]
+Description=talkbench: pull the three checkouts and restart changed services
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/talkbench/talkbench-runs-viewer/deploy/repo_sync.py --as-user talkbench --restart \
+    --state /var/lib/talkbench/repo-sync.json \
+    /opt/talkbench/talkbench-runs-viewer /opt/talkbench/ai-ds-research /opt/talkbench/ai-agent-system
+TimeoutStartSec=15min
