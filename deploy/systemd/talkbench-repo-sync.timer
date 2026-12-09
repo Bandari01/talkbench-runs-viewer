@@ -3,6 +3,8 @@ Description=talkbench: keep the checkouts current (every 10 minutes)
 
 [Timer]
 OnBootSec=3min
+# OnUnitInactiveSec only counts from the service's last run; OnActiveSec starts the chain after (re)enable.
+OnActiveSec=1min
 OnUnitInactiveSec=10min
 RandomizedDelaySec=30s
 Persistent=false
