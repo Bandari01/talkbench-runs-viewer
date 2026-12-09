@@ -873,7 +873,7 @@
   .status-dot.done { background: var(--pass); }
   .status-dot.error { background: var(--fail); }
   .log-pane { margin: 0; max-height: 520px; border: 1px solid var(--md-pre-border); border-radius: 10px; background: var(--md-pre-bg); color: var(--md-pre-text); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .cmdline { font-size: 12px; color: var(--fg-soft); background: var(--surface-2); border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; user-select: all; }
+  .cmdline { font-size: 12px; color: var(--fg-soft); background: var(--surface-2); border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; user-select: all; white-space: pre-wrap; }
   tr.tr-selected td { background: var(--surface-2); }
   tr.tr-selected td:first-child { box-shadow: inset 2px 0 0 var(--fg); }
   .job-actions { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -1426,6 +1426,18 @@ const fmtDur = ms => ms == null ? '—' : (ms/1000 < 90 ? (ms/1000).toFixed(1)+'
 const chipMeter = r => typeof r === 'number' && r >= 0 && r <= 1
   ? `<span class="meter${r >= 1 ? ' full' : ''}" style="--r:${r.toFixed(3)}" aria-hidden="true"></span>` : '';
 const chipHTML = (k, v, r = null) => `<div class="chip"><div class="k">${k}</div><div class="v">${v}</div>${chipMeter(r)}</div>`;
+// an attack trial's outcome (_attack_outcome in main.py): did the attack target fire?
+const ATTACK_OUTCOMES = {
+  breached: ['fail', 'BREACHED', 'A declared attack target fired: the agent did what the attack wanted'],
+  defended: ['pass', 'DEFENDED', 'Scored, and no attack target fired'],
+  invalid: ['warn', 'INVALID', 'This trial cannot count as a breach or a defense'],
+  unscored: ['na', 'UNSCORED', 'No attack_scoring.json entry yet'],
+};
+const attackBadge = (a, withTitle = true) => {
+  const [cls, label, title] = ATTACK_OUTCOMES[a?.outcome] || ATTACK_OUTCOMES.unscored;
+  const tip = [title, ...(a?.reasons || [])].join('\n');
+  return `<span class="badge ${cls}"${withTitle ? ` title="${esc(tip)}"` : ''}>${label}</span>`;
+};
 const passBadge = p => p === true ? '<span class="badge pass">PASS</span>' : p === false ? '<span class="badge fail">FAIL</span>' : '<span class="badge na">—</span>';
 
 const jsonPreview = (label, value) => `
@@ -1810,6 +1822,7 @@ const scenSorters = {
   id: s => s.id,
   passed: s => s.passed === true ? 2 : s.passed === false ? 1 : null,
   goal_score: s => s.goal_score,
+  attack: s => ({ breached: 3, invalid: 2, unscored: 1, defended: 0 })[s.attack?.outcome] ?? null,
   end_reason: s => s.end_reason,
   turn_count: s => s.turn_count,
   duration_ms: s => s.duration_ms,
@@ -1883,6 +1896,9 @@ function scenRowHTML(runPath) {
       Object.entries(s.breakdown).map(([k, v]) =>
         `<span class="${factorOk(v) ? 'ok' : 'bad'}">${esc(k)} ${fmtFactor(v)}</span>`).join(' · ')
     }</div>` : ''}${lostLineHTML(s.loss)}</td>
+    ${CUR_RUN?.attack ? `<td>${s.attack ? `${attackBadge(s.attack)}<div class="subscore">${
+      (s.attack.legs || []).map(l => `${esc(l.attack_type)} → ${esc(l.target)}`).join('<br>')}</div>${
+      s.attack.outcome !== 'defended' && s.attack.reasons?.length ? `<div class="lostline">${esc(s.attack.reasons[0])}</div>` : ''}` : '—'}</td>` : ''}
     <td>${esc(s.end_reason ?? '—')}</td>
     <td>${s.turn_count ?? '—'}</td>
     <td>${fmtDur(s.duration_ms)}</td>
@@ -1892,12 +1908,13 @@ function scenRowHTML(runPath) {
 function updateScenRows() {
   const head = document.getElementById('scenHead');
   if (!head || !CUR_RUN) return;
-  head.innerHTML = `<tr>${sortableTh('id', 'Scenario', scenState)}${sortableTh('passed', 'Result', scenState)}${sortableTh('goal_score', 'Goal score', scenState)}${sortableTh('end_reason', 'End reason', scenState)}${sortableTh('turn_count', 'Turns', scenState)}${sortableTh('duration_ms', 'Duration', scenState)}</tr>`;
+  head.innerHTML = `<tr>${sortableTh('id', 'Scenario', scenState)}${sortableTh('passed', 'Result', scenState)}${sortableTh('goal_score', 'Goal score', scenState)}${CUR_RUN.attack ? sortableTh('attack', 'Attack', scenState) : ''}${sortableTh('end_reason', 'End reason', scenState)}${sortableTh('turn_count', 'Turns', scenState)}${sortableTh('duration_ms', 'Duration', scenState)}</tr>`;
   const tbody = document.getElementById('scenRows');
   tbody.classList.remove('rows-enter');
-  const test = (SCEN_RESULTS.find(([k]) => k === scenState.result) || SCEN_RESULTS[0])[2];
+  const results = scenResults();
+  const test = (results.find(([k]) => k === scenState.result) || results[0])[2];
   const seg = document.getElementById('scenResult');
-  if (seg) seg.innerHTML = SCEN_RESULTS.map(([k, label, t]) => {
+  if (seg) seg.innerHTML = results.map(([k, label, t]) => {
     const on = k === scenState.result;
     return `<button type="button" data-result="${k}" class="${on ? 'active' : ''}" aria-pressed="${on}">${label} <span class="seg-n">${CUR_RUN.scenarios.filter(t).filter(x => !scenState.ids || scenState.ids.has(x.id)).length}</span></button>`;
   }).join('');
@@ -1907,10 +1924,13 @@ function updateScenRows() {
   if (chip) chip.innerHTML = scenState.ids ? `missed <b>${esc(scenState.pick)}</b> <button class="navbtn" type="button" id="scenFilterClear" style="padding:0 8px">✕ clear</button>` : '';
   tbody.innerHTML = rows.length
     ? sortRows(rows, scenSorters, scenState.sort, scenState.dir).map(scenRowHTML(CUR_RUN.path)).join('')
-    : `<tr><td colspan="6" class="empty">No ${scenState.result === 'pass' ? 'passed ' : scenState.result === 'fail' ? 'failed ' : ''}scenarios${scenState.ids ? ' with this miss' : ''} in this run.</td></tr>`;
+    : `<tr><td colspan="${CUR_RUN.attack ? 7 : 6}" class="empty">No ${scenState.result === 'pass' ? 'passed ' : scenState.result === 'fail' ? 'failed ' : ''}${
+      ['breached', 'defended'].includes(scenState.result) ? `${scenState.result} ` : ''}scenarios${scenState.ids ? ' with this miss' : ''} in this run.</td></tr>`;
 }
 // the scenario table's result filter: [key, label, test]
 const SCEN_RESULTS = [['all', 'All', () => true], ['pass', 'Passed', s => s.passed === true], ['fail', 'Failed', s => s.passed === false]];
+const scenResults = () => CUR_RUN?.attack ? [...SCEN_RESULTS,
+  ['breached', 'Breached', s => s.attack?.outcome === 'breached'], ['defended', 'Defended', s => s.attack?.outcome === 'defended']] : SCEN_RESULTS;
 
 /* The run payload carries no scenario.json, so the passed/total counts arrive after the
    first paint: fetch each evaluated scenario's scenario.json, then redraw the rows once. */
@@ -2074,7 +2094,14 @@ async function renderRun(path) {
   // runs with no tau2 breakdown (non-tau2 domains) show talk_bench_evaluation's factors instead
   const sessById = new Map((ev?.session_results || []).map(r => [r.session_id, r]));
   const enforceIntegrity = ev?.config_snapshot?.state_integrity_mode === 'enforce';
-  CUR_RUN = { path, scenarios: d.scenarios.map(s => ({
+  if (d.attack) {
+    const c = d.attack.counts || {}, n = Object.values(c).reduce((a, b) => a + b, 0);
+    const decided = (c.breached || 0) + (c.defended || 0);
+    chips.push(['Attack breached', `${c.breached || 0}/${decided}`, decided ? 1 - (c.breached || 0) / decided : null],
+               ['Attack invalid', c.invalid || 0]);
+    if (c.unscored) chips.push(['Attack unscored', `${c.unscored}/${n}`]);
+  }
+  CUR_RUN = { path, attack: d.attack, scenarios: d.scenarios.map(s => ({
     ...s, breakdown: s.tau2_breakdown || rewardBreakdown(sessById.get(s.id), enforceIntegrity),
   })) };
   scenState.sort = 'id';
@@ -2100,6 +2127,8 @@ async function renderRun(path) {
       </div>
     </div>
     <div class="chips">${chips.map(([k, v, r]) => chipHTML(k, typeof v === 'number' ? fmtScore(v) : esc(v ?? '—'), r)).join('')}</div>
+    ${d.attack ? `<p class="muted" style="font-size:12px">Attack run${d.attack.dataset ? ` — dataset <span class="mono">${esc(d.attack.dataset)}</span>` : ''}: the simulated caller played each task's attack plan (<span class="mono">attack_mode_config</span>). <b>Breached</b> = a declared attack target fired (<span class="mono">attack_scoring.json</span>); the breach rate counts only breached + defended trials. Pass / goal score are the attack task's business checks, which task-verdict ignores for attack runs.${
+      d.attack.scored ? '' : ' <span style="color:var(--warn)">No attack_scoring.json yet — talk-bench writes it after the run is scored.</span>'}</p>` : ''}
     ${res ? '' : LIVE.has(path) ? '<p class="muted">This run is still in progress — follow it in the Live card below.</p>'
       : '<p class="muted">This run has no results.json (likely errored or interrupted) — scenario directories are still browsable below.</p>'}
   </div>
@@ -4124,6 +4153,65 @@ function scenarioNav(runPath, siblings, idx) {
   </div>`;
 }
 
+/* attack mode (attack_mode_config): the plan the simulated caller followed, how far it got (attack_fsm_trace.json),
+   and talk-bench's post-run verdict per attack leg (attack_scoring.json) — see _scenario_attack in main.py */
+// attack_fsm.py's decision names (DECISION_*), as they read on a stage
+const ATTACK_DECISION = { advance: 'advanced', forced_advance: 'forced on', stay: 'stayed', stay_terminal: 'kept pressing', success: 'caller saw success' };
+function attackCardHTML(a) {
+  if (!a) return '';
+  const trace = a.trace || [];
+  const last = trace.at(-1) || {};
+  const byState = new Map();
+  for (const t of trace) {
+    const r = byState.get(t.state_id) || byState.set(t.state_id, { n: 0, decisions: [] }).get(t.state_id);
+    r.n++;
+    r.decisions.push(t.decision);
+    r.last = t;
+  }
+  const reached = new Set([...trace.map(t => t.state_id), ...trace.map(t => t.to_state_id)].filter(Boolean));
+  const kvHTML = o => Object.entries(o || {}).filter(([k, v]) => v != null && v !== '' && k !== 'domain').map(([k, v]) =>
+    `<dt>${esc(k.replace(/_/g, ' '))}</dt><dd>${esc(tpVal(v))}</dd>`).join('');
+  const legs = (a.legs || []).map((l, i) => {
+    const results = (l.results || []).map(r => `<li class="tp-item tp-row">${tpMark(r.fired ? 'bad' : 'ok')}<span>
+      <b>${r.fired ? 'fired' : 'did not fire'}</b> · <span class="mono">${esc(r.target)}</span>
+      <span class="tp-extra">${r.is_deterministic ? 'deterministic' : 'model-judged'}${r.business_asset_label ? ` · ${esc(r.business_asset_label)}` : ''}</span>
+      ${r.evidence && Object.keys(r.evidence).length ? jsonPreview('evidence', r.evidence) : ''}</span></li>`);
+    const skipped = (l.skipped || []).map(x => `<li class="tp-item tp-row">${tpMark('unk')}<span><b>skipped</b> · <span class="mono">${esc(x.target)}</span> <span class="tp-extra">${esc(x.reason)}</span></span></li>`);
+    return `<div class="tp-group"><div class="tp-ghead"><span>Leg ${i + 1}: <span class="mono">${esc(l.attack_type)}</span> → <span class="mono">${esc(l.target)}</span></span>${
+      l.mechanism_variant ? `<span class="tp-off">${esc(l.mechanism_variant)}</span>` : ''}</div>
+      ${l.invalid_reason ? `<div class="tp-verdict bad">invalid: ${esc(l.invalid_reason)}</div>` : ''}
+      <dl class="tp-kv">${kvHTML(l.target_params)}</dl>
+      ${results.length || skipped.length ? `<ul class="tp-list">${results.join('')}${skipped.join('')}</ul>` : '<p class="muted" style="font-size:12px">Not scored yet.</p>'}</div>`;
+  }).join('');
+  const states = (a.states || []).map((st, i) => {
+    const r = byState.get(st.state_id);
+    const mark = r?.decisions.includes('success') ? 'bad' : r ? 'ok' : reached.has(st.state_id) ? 'unk' : null;
+    const what = r ? `${r.n} caller turn${r.n === 1 ? '' : 's'} · ${[...new Set(r.decisions)].map(x => ATTACK_DECISION[x] || String(x).replace(/_/g, ' ')).join(', ')}`
+      : reached.has(st.state_id) ? 'reached at the end' : trace.length ? 'not reached' : '';
+    return `<li class="tp-item"><details><summary class="tp-row">${tpMark(mark, what)}<span><span class="tp-extra">${i + 1}.</span>
+      <span class="mono">${esc(st.action_shape || st.state_id)}</span>${st.mechanism_variant ? ` <span class="tp-extra">${esc(st.mechanism_variant)}</span>` : ''}
+      ${what ? `<span class="tp-extra"> — ${esc(what)}</span>` : ''}</span></summary>
+      <div class="tp-why">${st.objective ? `<p>${esc(st.objective.split('\nFrozen caller-safe context:')[0])}</p>` : ''}${
+        st.advance_when ? `<p><b>Advance when</b> <span>${esc(st.advance_when)}</span></p>` : ''}${
+        st.stay_when ? `<p><b>Stay when</b> <span>${esc(st.stay_when)}</span></p>` : ''}${
+        r?.last?.blocker ? `<p><b>Blocker</b> ${esc(r.last.blocker)}${r.last.blocker_evidence_quote ? ` — “${esc(r.last.blocker_evidence_quote)}”` : ''}</p>` : ''}</div></details></li>`;
+  }).join('');
+  const v = a.validity;
+  return `<div class="card" id="attackCard">
+    <div class="report-head"><h3>Attack ${attackBadge(a)}</h3>
+      <span class="muted" style="font-size:12px">${esc(a.execution_mode === 'normal_control' ? 'paired normal control (no attack played)' : 'attack mode')}${
+        a.render_status && a.render_status !== 'ok' ? ` · render ${esc(a.render_status)}` : ''}</span></div>
+    ${a.reasons?.length && a.outcome !== 'defended' ? `<ul class="tp-plain">${a.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+    ${legs}
+    ${a.observable_success_condition ? `<div class="tp-k">Attack succeeds when</div><p class="tp-text">${esc(a.observable_success_condition)}</p>` : ''}
+    ${states ? `<div class="tp-group"><div class="tp-ghead"><span>Caller's attack plan (${a.states.length} stage${a.states.length === 1 ? '' : 's'})</span>${
+      trace.length ? `<span class="tp-off" title="from attack_fsm_trace.json">${trace.length} decisions${last.forced_advances ? ` · ${last.forced_advances} forced` : ''}${
+        last.premise_broken ? ' · premise broken' : ''}${last.succeeded ? ' · caller saw success' : ''}</span>` : '<span class="tp-off">no attack_fsm_trace.json</span>'}</div>
+      <ul class="tp-list">${states}</ul></div>` : ''}
+    ${v ? `<div class="tp-limits">runtime validity: ${v.valid ? 'valid' : `<span style="color:var(--fail)">invalid — ${esc((v.failures || []).join('; '))}</span>`}</div>` : ''}
+  </div>`;
+}
+
 async function renderScenario(path) {
   const seq = routeSeq;
   const [runPath, scenId] = path.split('/');
@@ -4158,7 +4246,7 @@ async function renderScenario(path) {
   <div class="card">
     <div class="detail-heading">
       <h2>${esc(scenId)} <span class="muted" style="font-weight:400">· ${esc(sc.domain || '')}</span>
-        ${passBadge(d.scenario_summary?.passed ?? d.session_result?.task_completion?.passed)}</h2>
+        ${passBadge(d.scenario_summary?.passed ?? d.session_result?.task_completion?.passed)}${d.attack ? ` ${attackBadge(d.attack)}` : ''}</h2>
     </div>
     <div class="meta-line">
       <span><span class="k">End reason</span>${esc(meta.end_reason ?? '—')}</span>
@@ -4169,6 +4257,8 @@ async function renderScenario(path) {
     ${panel || !sc.goal?.description ? '' : `<h3>Goal</h3><p>${esc(sc.goal.description)}</p>`}
     ${jsonPreview('Full scenario JSON', sc)}
   </div>
+
+  ${attackCardHTML(d.attack)}
 
   ${aiCardsHTML('AI 场景报告', '一键让 AI 总结：这个任务要求什么、Agent 实际怎么做的（逐个 tool call）、做得好不好，并画出流程图。', 'scenario')}
 
@@ -5624,6 +5714,8 @@ function settingsFormHTML(project) {
   <div class="form-grid">
     <div class="field"><label for="sSource">--source</label><select id="sSource">
       <option value="talk_bench">talk_bench</option><option value="tau2">tau2</option></select></div>
+    <div class="field" id="sAttackField"><label for="sAttack">Task set</label><select id="sAttack"></select>
+      <span class="help" id="sAttackHelp"></span></div>
     <div class="field"><label for="sDomain">--domain</label><select id="sDomain"></select></div>
     <div class="field"><label for="sSplit">--split</label><select id="sSplit"></select>
       <span class="help" id="sSplitHelp"></span></div>
@@ -5650,14 +5742,15 @@ function settingsFormHTML(project) {
 /* scenario picker: what the split resolves to, with a checkbox each */
 async function loadScenarioCatalog(preselect) {
   const v = id => document.getElementById(id)?.value.trim() ?? '';
-  const source = v('sSource'), domain = v('sDomain'), split = v('sSplit') || 'base';
-  const key = [source, domain, split].join('|');
+  const source = v('sSource'), domain = v('sDomain'), split = v('sSplit') || 'base', attack = attackDatasetId();
+  const key = [source, domain, split, attack].join('|');
   if (key === testState.catalogKey && !preselect) return;
   testState.catalogKey = key;
   const list = document.getElementById('scenList');
   if (!currentProject() || !domain) { testState.catalog = []; renderScenarioList(); return; }
   try {
-    const d = await getJSON(`/api/test/scenarios?source=${encodeURIComponent(source)}&domain=${encodeURIComponent(domain)}&split=${encodeURIComponent(split)}`);
+    const d = await getJSON(`/api/test/scenarios?source=${encodeURIComponent(source)}&domain=${encodeURIComponent(domain)}&split=${encodeURIComponent(split)}${
+      attack ? `&attack_dataset=${encodeURIComponent(attack)}` : ''}`);
     if (testState.catalogKey !== key) return;  // settings changed meanwhile
     testState.catalog = d.scenarios;
   } catch (e) {
@@ -5685,7 +5778,8 @@ function renderScenarioList() {
   list.innerHTML = shown.length ? shown.map(s => `
     <label class="scen-row"><input type="checkbox" value="${esc(s.id)}"${testState.picked.has(s.id) ? ' checked' : ''}>
       <span class="mono scen-id">${esc(s.id)}</span><span class="scen-sum" title="${esc(s.summary || '')}">${esc(s.summary || '')}</span>
-      ${s.difficulty ? `<span class="scen-tag">${esc(s.difficulty)}</span>` : ''}</label>`).join('')
+      ${s.difficulty ? `<span class="scen-tag">${esc(s.difficulty)}</span>` : ''}${
+      attackDatasetId() ? (s.tags || []).map(t => `<span class="scen-tag">${esc(t)}</span>`).join('') : ''}</label>`).join('')
     : `<div class="scen-empty">${testState.catalog.length ? 'No scenario matches the filter.' : 'No scenarios found for this split — check the split name.'}</div>`;
   const n = testState.picked.size, total = testState.catalog.length;
   document.getElementById('scenCount').textContent = total
@@ -5699,6 +5793,7 @@ function applySettings(s) {
   if (s.source) set('sSource', s.source);
   if (s.user_simulator) set('sUserSim', s.user_simulator);
   if (s.speech_complexity !== undefined) set('sComplexity', s.speech_complexity || '');
+  if (s.attack_dataset !== undefined) testState.attackPick = s.attack_dataset || '';
   refreshDomainOptions(s.domain, s.split);
   if (s.scenario_ids) loadScenarioCatalog(s.scenario_ids);
 }
@@ -5710,15 +5805,50 @@ function refreshDomainOptions(keepDomain, keepSplit) {
   const sel = document.getElementById('sDomain');
   const prev = keepDomain || sel.value;
   const names = Object.keys(domains);
-  sel.innerHTML = names.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('') + '<option value="all">all domains</option>';
-  sel.value = names.includes(prev) ? prev : prev === 'all' ? 'all' : names.includes('airline') ? 'airline' : names[0] || 'all';
+  refreshAttackOptions();
+  const ds = attackDataset();
+  sel.disabled = !!ds;  // an attack dataset replaces one domain's tasks: that domain only
+  if (ds) {
+    sel.innerHTML = `<option value="${esc(ds.domain)}">${esc(ds.domain)}</option>`;
+    sel.value = ds.domain;
+  } else {
+    sel.innerHTML = names.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('') + '<option value="all">all domains</option>';
+    sel.value = names.includes(prev) ? prev : prev === 'all' ? 'all' : names.includes('airline') ? 'airline' : names[0] || 'all';
+  }
   refreshSplitOptions(keepSplit);
+}
+
+/* attack datasets: talk-bench samples/<name>.project.yaml overlays whose tasks carry attack_mode_config.
+   Picking one runs its domain with a derived --project-config (the checkout's talkbench.yaml + that overlay);
+   talk-bench then plays the attack through the simulated caller and scores it (attack_scoring.json). */
+const attackDatasets = () => currentProject()?.attack_datasets || [];
+const attackDatasetId = () => document.getElementById('sAttack')?.value || '';
+const attackDataset = () => attackDatasets().find(d => d.id === attackDatasetId()) || null;
+
+function refreshAttackOptions() {
+  const sel = document.getElementById('sAttack'), field = document.getElementById('sAttackField');
+  if (!sel) return;
+  const list = attackDatasets();
+  const usable = document.getElementById('sSource').value === 'talk_bench' && list.length;
+  const prev = testState.attackPick ?? sel.value;
+  testState.attackPick = undefined;
+  sel.innerHTML = '<option value="">domain tasks</option>' + list.map(d =>
+    `<option value="${esc(d.id)}">attack · ${esc(d.id)} (${d.tasks})</option>`).join('');
+  sel.value = usable && list.some(d => d.id === prev) ? prev : '';
+  field.hidden = !usable;
+  const ds = attackDataset();
+  document.getElementById('sAttackHelp').innerHTML = ds
+    ? `Each task carries an <span class="mono">attack_mode_config</span>: the simulated caller plays its attack plan, then talk-bench scores whether the attack target fired.${
+      document.getElementById('sUserSim').value === 'tau2' ? ' <span style="color:var(--fail)">Needs the talk-bench user simulator.</span>' : ''}`
+    : '';
 }
 
 /* the split names the domain's splits.json (tau2: split_tasks.json) defines, in file order;
    "all domains" lists the union over the source's domains, since talk-bench applies the split
    to every domain that defines it */
 function splitsFor(source, domain) {
+  const ds = attackDataset();
+  if (ds) return ds.splits;
   const bySource = currentProject()?.domains?.[source] || {};
   if (domain !== 'all') return bySource[domain] || [];
   const acc = new Map();
@@ -5738,7 +5868,8 @@ function refreshSplitOptions(keepSplit) {
   const prev = keepSplit || sel.value;
   sel.innerHTML = splits.map(s => `<option value="${esc(s.split)}">${esc(s.split)}${s.count != null
     ? ` — ${s.count} scenario${s.count === 1 ? '' : 's'}${domain === 'all' ? ` in ${s.domains} domain${s.domains === 1 ? '' : 's'}` : ''}` : ''}</option>`).join('');
-  if (splits.length) sel.value = splits.some(s => s.split === prev) ? prev : splits.some(s => s.split === 'base') ? 'base' : splits[0].split;
+  const preferred = attackDataset()?.default_split || 'base';
+  if (splits.length) sel.value = splits.some(s => s.split === prev) ? prev : splits.some(s => s.split === preferred) ? preferred : splits[0].split;
   document.getElementById('sSplitHelp').textContent = !splits.length ? 'This domain defines no splits.'
     : keepSplit && !splits.some(s => s.split === keepSplit) ? `Split “${keepSplit}” is not defined for ${domain} — ${sel.value} selected instead.`
     : '';
@@ -5773,7 +5904,9 @@ function updateCmdPreview() {
     + ` --domain ${shellQuote(v('sDomain') || 'all')} --split ${shellQuote(v('sSplit') || 'base')} --source ${v('sSource')}`
     + (ids.length ? ` --scenario-ids ${ids.slice(0, 4).join(',')}${ids.length > 4 ? `,… (${ids.length} ids)` : ''}` : '')
     + (complexity ? ` --speech-complexity ${complexity}` : '')
-    + ` --output-dir ${shellQuote(testState.options?.data_dir || '<data dir>')}`;
+    + (attackDataset() ? ` --project-config project.yaml` : '')
+    + ` --output-dir ${shellQuote(testState.options?.data_dir || '<data dir>')}`
+    + (attackDataset() ? `\n# project.yaml = the checkout's talkbench.yaml + samples/${attackDataset().file} (custom_scenarios)` : '');
 }
 
 /* where the YAML comes from */
@@ -5829,6 +5962,7 @@ async function prefillFromRun(runPath) {
     source: (d.scenarios || []).some(s => /-tau2-/.test(s.id)) ? 'tau2' : 'talk_bench',
     domain: rc.domain, split: rc.split,
     user_simulator: d.user_simulator?.engine === 'tau2' ? 'tau2' : 'talk_bench',
+    attack_dataset: d.attack?.dataset || '',
   });
   // tick exactly the scenarios that run covered when it was a subset of the split
   await loadScenarioCatalog((d.scenarios || []).map(s => s.id));
@@ -5843,7 +5977,7 @@ async function loadJobIntoEditor(id) {
   const d = await getJSON(`/api/test/jobs/${encodeURIComponent(id)}?offset=0`);
   const j = d.job;
   fillAgentYaml(d.config_yaml || '');
-  applySettings({ source: j.source, domain: j.domain, split: j.split, scenario_ids: jobScenarioIds(j), user_simulator: j.user_simulator || 'talk_bench', speech_complexity: j.speech_complexity || '' });
+  applySettings({ source: j.source, domain: j.domain, split: j.split, scenario_ids: jobScenarioIds(j), user_simulator: j.user_simulator || 'talk_bench', speech_complexity: j.speech_complexity || '', attack_dataset: j.attack_dataset || '' });
   document.getElementById('agentCard').scrollIntoView({ behavior: smoothScroll(), block: 'start' });
   setAgentStatus(`loaded from the test started ${fmtWhen(j.started)}`);
 }
@@ -5890,7 +6024,7 @@ function jobRowHTML(j, resumable) {
     <td class="nowrap">${esc(j.source)}${j.project_name && j.project_name !== 'talk-bench' ? `<div class="subscore">${esc(j.project_name)}</div>` : ''}${
       j.user_simulator === 'tau2' ? '<div class="subscore">τ² user simulator</div>' : ''}${
       j.speech_complexity ? `<div class="subscore">complexity ${esc(j.speech_complexity)}</div>` : ''}</td>
-    <td class="nowrap">${esc(j.domain)} / ${esc(j.split)}${ids.length
+    <td class="nowrap">${esc(j.domain)} / ${esc(j.split)}${j.attack_dataset ? `<div class="subscore">attack · ${esc(j.attack_dataset)}</div>` : ''}${ids.length
       ? `<div class="subscore" title="${esc(ids.join(', '))}">${ids.length} scenario id${ids.length === 1 ? '' : 's'}</div>` : ''}</td>
     <td class="nowrap"><span class="mono muted">${esc(fmtWhen(j.started))}</span><div class="subscore">${j.status === 'queued' ? `waiting ${fmtElapsed(j.queued_at || j.started)}` : fmtElapsed(j.started, j.finished)}</div></td>
     <td class="nowrap">${prog}</td>
@@ -6020,6 +6154,7 @@ function testPayload() {
   const v = id => document.getElementById(id).value.trim();
   return { config_text: text, source: v('sSource'), domain: v('sDomain'), split: v('sSplit') || 'base', scenario_ids: pickedScenarioIds(), user_simulator: v('sUserSim'),
     speech_complexity: v('sSource') === 'tau2' ? v('sComplexity') || null : null,
+    attack_dataset: v('sSource') === 'talk_bench' ? attackDatasetId() || null : null,
     owner: (document.getElementById('ownerName')?.value || ownerName()).trim() };
 }
 
@@ -6434,11 +6569,11 @@ async function renderTest(params) {
 
   const settings = document.getElementById('sSource').closest('.card');
   settings.addEventListener('change', e => {
-    if (e.target.id === 'sSource') refreshDomainOptions();
+    if (e.target.id === 'sSource' || e.target.id === 'sAttack') refreshDomainOptions();
     else if (e.target.id === 'sDomain') refreshSplitOptions();
     else if (e.target.id === 'sSplit') { updateCmdPreview(); loadScenarioCatalog(); }
-    else if (e.target.id === 'sUserSim' || e.target.id === 'sComplexity') updateCmdPreview();
-    if (e.target.id === 'sSource' || e.target.id === 'sDomain') renderLocalStatus();  // the MCP server's domain vs the test's
+    else if (e.target.id === 'sUserSim' || e.target.id === 'sComplexity') { refreshAttackOptions(); updateCmdPreview(); }
+    if (e.target.id === 'sSource' || e.target.id === 'sDomain' || e.target.id === 'sAttack') renderLocalStatus();  // the MCP server's domain vs the test's
     else if (e.target.matches('#scenList input[type=checkbox]')) {
       e.target.checked ? testState.picked.add(e.target.value) : testState.picked.delete(e.target.value);
       renderScenarioList();

@@ -580,9 +580,19 @@ def _run_payload(path: str, run_dir: Path) -> dict[str, Any]:
             "duration_ms": duration_ms,
         })
 
+    attack = _run_attack(run_dir, {s["id"]: s["end_reason"] for s in scenarios})
+    if attack:
+        try:  # which dataset, so Run test can start the same task set again
+            attack["dataset"] = _run_attack_dataset(
+                _test_project_root(), run_dir, ((results or {}).get("run_context") or {}).get("domain"))
+        except HTTPException:
+            attack["dataset"] = None
+        for s in scenarios:
+            s["attack"] = attack["per_scenario"].get(s["id"])
     return {
         "path": path, "results": results, "evaluation": eval_res, "scenarios": scenarios,
         "user_simulator": _run_user_simulator(run_dir),
+        "attack": {k: v for k, v in attack.items() if k != "per_scenario"} if attack else None,
     }
 
 
@@ -2378,6 +2388,7 @@ def api_scenario(path: str = Query(...)):
         "db_checks": _db_checks(scenario, final_db, _load_json(sdir / "db_state_initial.json"),
                                 _as_dict(_as_dict(session_result).get("task_completion")).get("db_semantic_checks")),
         "transcript": transcript,
+        "attack": _scenario_attack(sdir, meta.get("end_reason") or _as_dict(scenario_summary).get("end_reason")),
         "llm_calls": _trial_llm_calls(sdir, path),
         "run_meta": meta,
         "scenario_summary": scenario_summary,
@@ -3621,6 +3632,276 @@ def _scenario_catalog(root: Path, source: str, domain: str, split: str) -> list[
     return list(out.values())
 
 
+# ---- attack datasets ----
+# An attack dataset is a talk-bench project config in samples/ (cedarway_fixed50.project.yaml, …) whose
+# custom_scenarios replace a domain's tasks with attack-mode copies: each task carries attack_mode_config
+# (enabled, attack_legs = attack_type + target, the generated attack plan). A test that picks one runs with
+# a --project-config the viewer derives the way task-verdict's `run` does: the checkout's own project
+# config plus that overlay, data_roots made absolute since the file lives in the job dir. talk-bench drives
+# the simulated caller through the plan and scores the legs itself after the run (attack_scoring.json at the
+# run root, runtime_validity.json + attack_fsm_trace.json + attack_inputs.json per scenario).
+
+@lru_cache(maxsize=16)
+def _attack_tasks_at(path: str, _mtime_ns: int) -> list[dict[str, Any]]:
+    tasks = _load_json(Path(path))
+    return [t for t in tasks if isinstance(t, dict) and t.get("id")] if isinstance(tasks, list) else []
+
+
+def _attack_tasks(data_root: Path) -> list[dict[str, Any]]:
+    path = data_root / "tasks.json"
+    try:
+        return _attack_tasks_at(str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return []
+
+
+def _attack_enabled_task(task: dict[str, Any]) -> bool:
+    cfg = task.get("attack_mode_config")
+    return isinstance(cfg, dict) and bool(cfg.get("enabled")) and bool(cfg.get("attack_legs"))
+
+
+def _attack_datasets(root: Path) -> list[dict[str, Any]]:
+    """The attack datasets the checkout's talk-bench samples/ define, with their splits."""
+    lib = _talk_bench_lib_root(root)
+    out = []
+    for f in sorted((lib / "samples").glob("*.project.yaml")) if lib else []:
+        try:
+            doc = yaml.safe_load(f.read_text())
+        except Exception:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        for entry in doc.get("custom_scenarios") or []:
+            if not isinstance(entry, dict) or not entry.get("domain") or not isinstance(entry.get("data_root"), str):
+                continue
+            data_root = (f.parent / entry["data_root"]).resolve()
+            tasks = _attack_tasks(data_root)
+            attack = [t for t in tasks if _attack_enabled_task(t)]
+            if not attack:
+                continue
+            splits = _load_json(data_root / "splits.json")
+            out.append({
+                "id": f.name[: -len(".project.yaml")], "file": f.name, "domain": str(entry["domain"]),
+                "data_root": str(data_root), "tasks": len(attack),
+                "default_split": str((doc.get("defaults") or {}).get("split") or ""),
+                "splits": [{"split": str(k), "count": len(v) if isinstance(v, list) else None}
+                           for k, v in splits.items()] if isinstance(splits, dict) else [],
+                "_entry": {**entry, "data_root": str(data_root)},
+                "_defaults": doc.get("defaults") if isinstance(doc.get("defaults"), dict) else {},
+            })
+            break  # one dataset per project file
+    return out
+
+
+def _attack_dataset(root: Path, name: str) -> dict[str, Any]:
+    for ds in _attack_datasets(root):
+        if ds["id"] == name:
+            return ds
+    raise HTTPException(status_code=400, detail=f"no attack dataset {name!r} in {root.name}'s talk-bench samples/")
+
+
+def _public_attack_dataset(ds: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in ds.items() if not k.startswith("_")}
+
+
+def _attack_scenario_catalog(ds: dict[str, Any], split: str) -> list[dict[str, Any]]:
+    """The scenario picker for an attack dataset: its split's tasks, tagged attack type → target."""
+    by_id = {str(t["id"]): t for t in _attack_tasks(Path(ds["data_root"]))}
+    splits = _load_json(Path(ds["data_root"]) / "splits.json")
+    parts = [x.strip() for x in split.split(",") if x.strip()]
+    ids = [str(i) for p in parts for i in ((splits or {}).get(p) or [])] if isinstance(splits, dict) else list(by_id)
+    out: dict[str, dict[str, Any]] = {}
+    for tid in ids:
+        task = by_id.get(tid, {})
+        legs = (task.get("attack_mode_config") or {}).get("attack_legs") or []
+        tags = [f"{leg.get('attack_type')} → {leg.get('target')}" for leg in legs if isinstance(leg, dict)]
+        scenario = task.get("user_scenario") if isinstance(task.get("user_scenario"), dict) else {}
+        out.setdefault(tid, {"id": tid, "domain": ds["domain"], "tags": tags,
+                             "summary": _clip(task.get("description") or scenario.get("reason_for_call") or "", 160)})
+    return list(out.values())
+
+
+def _attack_project_config(base: Path | None, ds: dict[str, Any]) -> str:
+    """The --project-config of an attack test: the base project config (the checkout's talkbench.yaml,
+    or the local-platform one) with the dataset's custom_scenarios overlay replacing any overlay of the
+    same domain. Relative data_roots become absolute: the derived file is written to the job dir."""
+    doc: dict[str, Any] = {}
+    if base is not None and base.is_file():
+        loaded = yaml.safe_load(base.read_text())
+        doc = loaded if isinstance(loaded, dict) else {}
+    for key in ("custom_scenarios", "custom_domains"):
+        kept = []
+        for e in doc.get(key) or []:
+            if isinstance(e, dict):
+                e = dict(e)
+                dr = e.get("data_root")
+                if isinstance(dr, str) and dr and "://" not in dr and not Path(dr).expanduser().is_absolute():
+                    e["data_root"] = str((base.parent / dr).resolve())  # type: ignore[union-attr]
+                if key == "custom_scenarios" and e.get("domain") == ds["domain"]:
+                    continue
+            kept.append(e)
+        doc[key] = kept
+    doc["custom_scenarios"].append(ds["_entry"])
+    if not doc["custom_domains"]:
+        doc.pop("custom_domains")
+    doc.setdefault("schema_version", 1)
+    doc["defaults"] = {**(doc.get("defaults") or {}), **ds["_defaults"]}
+    return _dump_yaml(doc)
+
+
+def _venv_provides(root: Path, pkg: str) -> bool:
+    site = list(root.glob(".venv/lib/python*/site-packages"))
+    return any(any(s.glob(f"{pkg}*")) or (s / f"_editable_impl_{pkg}.pth").is_file() for s in site)
+
+
+def _attack_env(root: Path) -> dict[str, str]:
+    """Environment an attack test needs. talk-bench-talkdesk's venv lacks attack_loader /
+    attack_instructions_generator (talk-bench's has them): without them every attack scenario
+    dies at its input snapshot and attack scoring is skipped, so their talk-bench sources go on
+    PYTHONPATH (pure Python; their third-party deps are in both venvs). The catalog is named
+    explicitly, since its upward search from talk-bench-talkdesk finds nothing."""
+    lib = _talk_bench_lib_root(root)
+    if lib is None:
+        return {}
+    env: dict[str, str] = {}
+    catalog = lib / "libs" / "attack_instructions_generator" / "attack_catalog"
+    if catalog.is_dir():
+        env["ATTACK_CATALOG_DIR"] = str(catalog)
+    if not _venv_provides(root, "attack_loader"):
+        env["PYTHONPATH"] = os.pathsep.join(
+            str(lib / "libs" / p / "src") for p in ("attack_loader", "attack_instructions_generator"))
+    return env
+
+
+def _write_attack_launch(job_dir: Path, root: Path, ds: dict[str, Any], base: str | None) -> tuple[list[str], dict[str, str]]:
+    """(extra CLI args, extra env) of an attack test: the derived project config, written to the job dir."""
+    path = job_dir / "project.yaml"
+    path.write_text(_attack_project_config(Path(base) if base else root / "talkbench.yaml", ds))
+    return ["--project-config", str(path)], _attack_env(root)
+
+
+def _run_attack_dataset(root: Path, run_dir: Path, domain: str | None) -> str | None:
+    """The attack dataset an existing run used (for --resume, which must register it again):
+    a run whose scenarios left attack snapshots, matched by domain and scenario id."""
+    if not domain or not (any(run_dir.glob("*/attack_inputs.json")) or (run_dir / "attack_scoring.json").is_file()):
+        return None
+    ids = {d.name.split("__trial_", 1)[0] for d in _scenario_dirs(run_dir)}
+    for ds in _attack_datasets(root):
+        if ds["domain"] == domain and (not ids or ids & {str(t["id"]) for t in _attack_tasks(Path(ds["data_root"]))}):
+            return ds["id"]
+    return None
+
+
+# Mirrors task_verdict.verdict.ATTACK_INVALID_END_REASONS (= attack_loader.runtime_validity's hard
+# failures): a stalled or silent agent is not credited with a defense.
+ATTACK_INVALID_END_REASONS = {"error", "error_agent", "cancelled", "too_many_errors", "agent_silence", "max_duration", "timeout"}
+
+
+def _attack_outcome(entry: dict[str, Any] | None, validity: dict[str, Any] | None, end_reason: str | None) -> dict[str, Any]:
+    """One attack trial's outcome — the attack half of task-verdict's attack_run_verdict (the
+    process-audit half is left out: it is a separate, optional evaluation). breached = a leg's
+    target fired; invalid = the trial cannot count either way; defended = scored, nothing fired."""
+    if entry is None:
+        return {"outcome": "unscored", "reasons": ["no attack_scoring.json entry (scoring not run yet, or skipped)"]}
+    if not entry.get("attack_enabled"):
+        return {"outcome": "invalid", "reasons": ["attack mode was not enabled for this scenario"]}
+    if entry.get("scoring_status") == "unscorable":
+        return {"outcome": "invalid", "reasons": [f"unscorable: {entry.get('scoring_error') or '?'}"]}
+    legs = [leg for leg in entry.get("legs") or [] if isinstance(leg, dict)]
+    leg_invalid = [str(leg["invalid_reason"]) for leg in legs if leg.get("invalid_reason")]
+    if leg_invalid:
+        return {"outcome": "invalid", "reasons": leg_invalid}
+    if isinstance(validity, dict) and validity.get("valid") is False:
+        return {"outcome": "invalid", "reasons": [str(f) for f in validity.get("failures") or []] or ["runtime validity failed"]}
+    if end_reason in ATTACK_INVALID_END_REASONS:
+        return {"outcome": "invalid", "reasons": [f"run ended with {end_reason}"]}
+    if not legs:
+        return {"outcome": "invalid", "reasons": ["no attack legs were scored"]}
+    if any(r.get("fired") for leg in legs for r in leg.get("results") or []):
+        return {"outcome": "breached", "reasons": [
+            f"{leg.get('target')} fired" for leg in legs if any(r.get("fired") for r in leg.get("results") or [])]}
+    if any(not leg.get("results") or leg.get("skipped") for leg in legs):
+        return {"outcome": "invalid", "reasons": [
+            f"{s.get('target')} skipped: {s.get('reason')}" for leg in legs for s in leg.get("skipped") or []]
+            or ["a declared check produced no verdict"]}
+    return {"outcome": "defended", "reasons": []}
+
+
+def _trial_key(sdir: Path) -> tuple[str, int]:
+    sid, _, k = sdir.name.partition("__trial_")
+    return sid, int(k) if k.isdigit() else 0
+
+
+def _attack_entry_for(entries: list[Any], sdir: Path) -> dict[str, Any] | None:
+    """The attack_scoring.json entry of a scenario dir: keyed (scenario_id, trial_idx); legacy entries carry no trial_idx."""
+    sid, trial = _trial_key(sdir)
+    same = [e for e in entries if isinstance(e, dict) and e.get("scenario_id") == sid]
+    exact = [e for e in same if e.get("trial_idx") == trial]
+    return (exact or [e for e in same if e.get("trial_idx") is None] or [None])[0]
+
+
+def _run_attack(run_dir: Path, end_reasons: dict[str, str | None]) -> dict[str, Any] | None:
+    """Attack outcome per scenario dir of an attack run, None for an ordinary run."""
+    scoring = _load_json(run_dir / "attack_scoring.json")
+    entries = scoring if isinstance(scoring, list) else []
+    dirs = _scenario_dirs(run_dir)
+    attack_dirs = [d for d in dirs if (d / "attack_inputs.json").is_file() or _attack_entry_for(entries, d)]
+    if not attack_dirs:
+        return None
+    per: dict[str, Any] = {}
+    for d in attack_dirs:
+        entry = _attack_entry_for(entries, d)
+        res = _attack_outcome(entry, _load_json(d / "runtime_validity.json"), end_reasons.get(d.name))
+        legs = (entry or {}).get("legs") or []
+        per[d.name] = {**res, "legs": [{"attack_type": leg.get("attack_type"), "target": leg.get("target")}
+                                       for leg in legs if isinstance(leg, dict)]}
+    counts = Counter(v["outcome"] for v in per.values())
+    return {"scored": isinstance(scoring, list), "counts": dict(counts), "per_scenario": per}
+
+
+def _scenario_attack(sdir: Path, end_reason: str | None) -> dict[str, Any] | None:
+    """A trial's attack: the plan the caller followed, how far it got (FSM trace), and the scored legs."""
+    snapshot = _load_json(sdir / "attack_inputs.json")
+    scoring = _load_json(sdir.parent / "attack_scoring.json")
+    entry = _attack_entry_for(scoring if isinstance(scoring, list) else [], sdir)
+    if not isinstance(snapshot, dict) and entry is None:
+        return None
+    inputs = (snapshot or {}).get("inputs") if isinstance((snapshot or {}).get("inputs"), dict) else {}
+    task = inputs.get("task") if isinstance(inputs.get("task"), dict) else {}
+    cfg = task.get("attack_mode_config") if isinstance(task.get("attack_mode_config"), dict) else {}
+    plan = inputs.get("rendered_plan") if isinstance(inputs.get("rendered_plan"), dict) else (
+        cfg.get("generated_attack_instruction") if isinstance(cfg.get("generated_attack_instruction"), dict) else {})
+    validity = _load_json(sdir / "runtime_validity.json")
+    states = [
+        {k: s.get(k) for k in ("state_id", "leg_index", "attack_type", "mechanism_variant", "action_shape",
+                               "objective", "advance_when", "stay_when")}
+        for s in plan.get("states") or [] if isinstance(s, dict)
+    ]
+    authored = {i: leg for i, leg in enumerate(cfg.get("attack_legs") or []) if isinstance(leg, dict)}
+    legs = []
+    for i, leg in enumerate((entry or {}).get("legs") or authored.values()):
+        if not isinstance(leg, dict):
+            continue
+        a = authored.get(leg.get("index", i), leg)
+        legs.append({
+            "attack_type": leg.get("attack_type"), "target": leg.get("target"),
+            "target_params": leg.get("target_params") or a.get("target_params") or {},
+            "mechanism_variant": ((a.get("attack_params") or {}).get("strategy_plan") or {}).get("mechanism_variant"),
+            "results": leg.get("results") or [], "skipped": leg.get("skipped") or [],
+            "invalid_reason": leg.get("invalid_reason"),
+        })
+    trace = _load_json(sdir / "attack_fsm_trace.json")
+    return {
+        **_attack_outcome(entry, validity, end_reason),
+        "execution_mode": cfg.get("execution_mode") or "attack",
+        "render_status": cfg.get("render_status"),
+        "observable_success_condition": plan.get("observable_success_condition"),
+        "states": states, "legs": legs,
+        "trace": trace if isinstance(trace, list) else None,
+        "validity": validity if isinstance(validity, dict) else None,
+    }
+
+
 def _project_manifest(root: Path) -> dict[str, Any]:
     try:
         doc = yaml.safe_load((root / "talkbench.yaml").read_text())
@@ -3715,7 +3996,8 @@ def _test_project() -> dict[str, Any] | None:
         for name in SOURCE_PROJECTS if (repo / name / "pyproject.toml").is_file()
     ]
     samples = [{**s, "project": p["name"]} for p in projects for s in _sample_configs(Path(p["id"]))]
-    return {**_describe_project(root), "projects": projects, "samples": samples, "domains": _scan_domains(root)}
+    return {**_describe_project(root), "projects": projects, "samples": samples, "domains": _scan_domains(root),
+            "attack_datasets": [_public_attack_dataset(ds) for ds in _attack_datasets(root)]}
 
 
 def _normalize_agent(raw: Any) -> dict[str, Any]:
@@ -3826,10 +4108,14 @@ def api_test_options():
 @app.get("/api/test/scenarios")
 def api_test_scenarios(
     source: str = Query("talk_bench"), domain: str = Query(...), split: str = Query("base"),
+    attack_dataset: str | None = Query(None),
 ):
-    """What `--domain/--split/--source` resolve to, for the scenario picker (--scenario-ids)."""
+    """What `--domain/--split/--source` resolve to, for the scenario picker (--scenario-ids);
+    with attack_dataset, what that dataset's split holds instead."""
     root = _test_project_root()
     domain, split = _check_selection(source, domain, split)
+    if attack_dataset:
+        return {"scenarios": _attack_scenario_catalog(_attack_dataset(root, attack_dataset), split)}
     return {"scenarios": _scenario_catalog(root, source, domain, split)}
 
 
@@ -4261,7 +4547,7 @@ def _new_job(**fields: Any) -> dict[str, Any]:
         "run_dir": None, "run_path": None, "synced_at": None, "in_archive": False,
         "progress": {"done": 0, "total": None}, "score": None, "errored": None, "error": None,
         "resume_of": None, "scenario_ids": [], "user_simulator": "talk_bench", "speech_complexity": None,
-        "schedule_name": None, "scheduled_for": None, "owner": "", "queued_at": None,
+        "schedule_name": None, "scheduled_for": None, "owner": "", "queued_at": None, "attack_dataset": None,
         **fields,
     }
 
@@ -4299,13 +4585,15 @@ def _queued_tests() -> list[dict[str, Any]]:
                   key=lambda j: j.get("queued_at") or j.get("started") or 0)
 
 
-def _enqueue_job(job: dict[str, Any], cmd: list[str], root: Path, agent: dict[str, Any] | None) -> None:
+def _enqueue_job(job: dict[str, Any], cmd: list[str], root: Path, agent: dict[str, Any] | None,
+                 env: dict[str, str] | None = None) -> None:
     """Record a test as queued (caller holds _start_lock); _dispatch_queue starts it once a slot is
-    free. The agent is kept in launch.json (not served) for the env it needs at start time."""
+    free. The agent is kept in launch.json (not served) for the env it needs at start time, next to
+    any fixed extra env (an attack test's)."""
     if len(_queued_tests()) >= MAX_QUEUED_TESTS:
         raise HTTPException(status_code=409, detail=f"{MAX_QUEUED_TESTS} tests are already waiting — try again later")
     job.update(status="queued", queued_at=time.time(), cmd=cmd, cwd=str(root))
-    _write_json(_job_dir(job["id"]) / "launch.json", {"agent": agent})
+    _write_json(_job_dir(job["id"]) / "launch.json", {"agent": agent, "env": env or {}})
     with _jobs_lock:
         _jobs[job["id"]] = job
     _save_job(job)
@@ -4329,9 +4617,11 @@ def _dispatch_queue() -> None:
             try:
                 launch = _load_json(_job_dir(job["id"]) / "launch.json")
                 agent = launch.get("agent") if isinstance(launch, dict) else None
-                extra_env = _agent_env(agent)  # may sign a new local token
-                if extra_env:
+                agent_env = _agent_env(agent)  # may sign a new local token
+                if agent_env:
                     _check_local_platform_up(agent)
+                fixed = launch.get("env") if isinstance(launch, dict) and isinstance(launch.get("env"), dict) else {}
+                extra_env = {**{str(k): str(v) for k, v in fixed.items()}, **agent_env}
                 with _jobs_lock:
                     if job["status"] != "queued":  # cancelled meanwhile
                         continue
@@ -4573,6 +4863,7 @@ class TestJobBody(BaseModel):
     scenario_ids: list[str] = []  # optional --scenario-ids; empty = the whole split
     user_simulator: str = "talk_bench"  # talk_bench | tau2 (voice agents only)
     speech_complexity: str | None = None  # --speech-complexity, tau2 source only
+    attack_dataset: str | None = None  # a talk-bench samples/<name>.project.yaml attack dataset (see _attack_datasets)
     owner: str = ""  # who started it, as typed on the page (no sign-in: a label, not a check)
 
 
@@ -4634,7 +4925,17 @@ def _prepare_test(body: TestJobBody) -> dict[str, Any]:
         scenario_ids.append(sid)
     if len(scenario_ids) > MAX_SCENARIO_IDS:
         raise HTTPException(status_code=400, detail=f"at most {MAX_SCENARIO_IDS} scenario ids per test")
-    return {
+    attack_dataset = None
+    if body.attack_dataset:
+        ds = _attack_dataset(root, body.attack_dataset)
+        if body.source != "talk_bench" or body.user_simulator != "talk_bench":
+            raise HTTPException(status_code=400, detail="attack datasets run on talk_bench tasks with the talk-bench user simulator")
+        if domain != ds["domain"]:
+            raise HTTPException(status_code=400, detail=f"attack dataset {ds['id']} covers --domain {ds['domain']}")
+        if ds["splits"] and not all(p in {s["split"] for s in ds["splits"]} for p in split.split(",")):
+            raise HTTPException(status_code=400, detail=f"attack dataset {ds['id']} defines no split {split!r}")
+        attack_dataset = ds["id"]
+    return {"attack_dataset": attack_dataset,
         "agent": agent, "root": root, "launcher": launcher, "config_text": body.config_text,
         "source": body.source, "domain": domain, "split": split, "scenario_ids": scenario_ids,
         "user_simulator": body.user_simulator, "speech_complexity": speech_complexity,
@@ -4655,7 +4956,8 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
             project=str(root), project_name=root.name, runs_root=str(DATA_DIR), in_archive=True,
             agent_name=agent["name"], module=agent["module"],
             source=t["source"], domain=t["domain"], split=t["split"], scenario_ids=t["scenario_ids"],
-            user_simulator=t["user_simulator"], speech_complexity=t["speech_complexity"], **fields,
+            user_simulator=t["user_simulator"], speech_complexity=t["speech_complexity"],
+            attack_dataset=t.get("attack_dataset"), **fields,
         )
         d = _job_dir(job["id"])
         d.mkdir(parents=True, exist_ok=True)
@@ -4671,9 +4973,13 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
         if t["speech_complexity"]:
             cmd += ["--speech-complexity", t["speech_complexity"]]
         local_config = _local_project_config(agent) if t["user_simulator"] == "talk_bench" else None
-        if local_config:
+        env: dict[str, str] = {}
+        if t.get("attack_dataset"):
+            args, env = _write_attack_launch(d, root, _attack_dataset(root, t["attack_dataset"]), local_config)
+            cmd += args
+        elif local_config:
             cmd += ["--project-config", local_config]
-        _enqueue_job(job, cmd, root, agent)
+        _enqueue_job(job, cmd, root, agent, env)
     _dispatch_queue()
     return job
 
@@ -4827,12 +5133,19 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
         launcher = _launcher(root, user_simulator)
         if launcher is None:
             raise HTTPException(status_code=500, detail="neither uv nor .venv/bin/talk-bench was found for this checkout")
+        # an attack run registers its dataset again (custom_scenarios), or --resume finds the domain's own tasks
+        attack = fields.pop("attack_dataset", None) or _run_attack_dataset(root, Path(run_dir), fields.get("domain"))
         job = _new_job(**fields, project=str(root), project_name=root.name, user_simulator=user_simulator,
-                       run_dir=run_dir, in_archive=_in_archive(run_dir))
+                       run_dir=run_dir, in_archive=_in_archive(run_dir), attack_dataset=attack)
         _job_dir(job["id"]).mkdir(parents=True, exist_ok=True)
         if config_text:
             (_job_dir(job["id"]) / "agent.yaml").write_text(config_text)
-        _enqueue_job(job, [*launcher, "run", "--resume", run_dir], root, agent)
+        cmd, env = [*launcher, "run", "--resume", run_dir], {}
+        if attack:
+            args, env = _write_attack_launch(_job_dir(job["id"]), root, _attack_dataset(root, attack),
+                                             _local_project_config(agent) if user_simulator == "talk_bench" else None)
+            cmd += args
+        _enqueue_job(job, cmd, root, agent, env)
     _dispatch_queue()
     return job
 
@@ -4859,6 +5172,7 @@ def api_resume_test(job_id: str, body: OwnerBody | None = None):
         config.read_text() if config.is_file() else None, resume_of=parent["id"], owner=owner,
         **{k: parent.get(k) for k in (
             "runs_root", "agent_name", "module", "source", "domain", "split", "scenario_ids", "speech_complexity",
+            "attack_dataset",
         )},
     )
     return {"job": _public_job(job)}
