@@ -54,6 +54,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from app import admin_auth as _admin_auth_mod
+from app import scorecard as _scorecard
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 # Settings, LLM credentials and model come from this project's own .env (see .env.example).
@@ -589,11 +590,40 @@ def _run_payload(path: str, run_dir: Path) -> dict[str, Any]:
             attack["dataset"] = None
         for s in scenarios:
             s["attack"] = attack["per_scenario"].get(s["id"])
+
+    # task-verdict scorecard per trial, then each metric's distribution over the run's tasks
+    sessions = {r.get("session_id"): r for r in (eval_res or {}).get("session_results") or [] if isinstance(r, dict)}
+    scoring = _load_json(run_dir / "attack_scoring.json")
+    by_task: dict[str, list[dict[str, Any]]] = {}
+    for s in scenarios:
+        sdir = run_dir / s["id"]
+        card = _trial_scorecard(sdir, per_scenario.get(s["id"]), sessions.get(s["id"]), results,
+                                scoring if isinstance(scoring, list) else [])
+        s["verdict"] = {k: card[k] for k in ("mode", "outcome", "fail_reasons", "invalid_reasons", "void")}
+        by_task.setdefault(_trial_key(sdir)[0], []).append(card)
+    summary = _scorecard.run_summary(by_task) if by_task else None
+    if summary:
+        summary["specs"] = _scorecard.specs()
     return {
         "path": path, "results": results, "evaluation": eval_res, "scenarios": scenarios,
         "user_simulator": _run_user_simulator(run_dir),
         "attack": {k: v for k, v in attack.items() if k != "per_scenario"} if attack else None,
+        "scorecard": summary,
     }
+
+
+def _trial_scorecard(sdir: Path, summary: dict[str, Any] | None, session: dict[str, Any] | None,
+                     results: Any, attack_entries: list[Any]) -> dict[str, Any]:
+    """One trial's task-verdict scorecard (app/scorecard.py): the pass verdict of its mode plus the
+    metric dimensions. Attack mode = the trial left attack snapshots or has an attack_scoring entry."""
+    entry = _attack_entry_for(attack_entries, sdir)
+    process = _load_json(sdir / "process_compliance.json")
+    if entry is not None or (sdir / "attack_inputs.json").is_file():
+        verdict = _scorecard.attack_verdict(entry, summary, _load_json(sdir / "runtime_validity.json"), process)
+    else:
+        verdict = _scorecard.normal_verdict(summary, process, _scorecard.evaluation_ok(results))
+    return _scorecard.build_scorecard(verdict, session, _load_json(sdir / _scorecard.EXTRA_METRICS_FILE),
+                                      _scorecard.evaluation_ok(results))
 
 
 EVAL_METRICS = (
@@ -2362,7 +2392,10 @@ def api_scenario(path: str = Query(...)):
     final_db = meta.pop("db_state", None)  # huge: graded below, not sent
 
     # per-scenario scores live in the parent run's result files
-    _, scenario_summary, session_result = _scenario_results(sdir, with_config=True)
+    run_results, scenario_summary, session_result = _scenario_results(sdir, with_config=True)
+    scoring = _load_json(sdir.parent / "attack_scoring.json")
+    scorecard = _trial_scorecard(sdir, scenario_summary, session_result, run_results,
+                                 scoring if isinstance(scoring, list) else [])
     files = []
     for f in sorted(sdir.rglob("*")):
         relative = f.relative_to(sdir)
@@ -2393,6 +2426,7 @@ def api_scenario(path: str = Query(...)):
         "run_meta": meta,
         "scenario_summary": scenario_summary,
         "session_result": session_result,
+        "scorecard": {**scorecard, "specs": _scorecard.specs()},
         "files": files,
         "audio": {
             name: (sdir / f"{name}.wav").exists()

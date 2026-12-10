@@ -230,6 +230,31 @@
   .badge.fail { background: var(--fail-bg); color: var(--fail); border-color: var(--fail-border); }
   .badge.na   { background: var(--na-bg); color: var(--muted); border-color: var(--na-border); }
   .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+  /* task-verdict scorecard (trial page card, run page distributions) */
+  .sc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin-top: 12px; }
+  .sc-dim { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+  .sc-dim h4 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+  .sc-table { font-size: 12.5px; }
+  .sc-table th, .sc-table td { position: static; box-shadow: none; background: none; border: 0; padding: 3px 0; white-space: normal; }
+  .sc-table th { color: var(--fg-soft); font-weight: 400; font-size: 12.5px; padding-right: 8px; }
+  .sc-table td { text-align: right; white-space: nowrap; }
+  .sc-table td.sc-n { color: var(--muted); font-size: 11px; padding-left: 6px; width: 1%; }
+  .sc-dir { color: var(--faint); font-size: 11px; }
+  .sc-null { color: var(--muted); font-size: 11.5px; white-space: normal !important; }
+  .sc-null.failed { color: var(--warn); }
+  .sc-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+  .sc-reasons { font-size: 12.5px; color: var(--fg-soft); }
+  .sc-note { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+  .sc-rates { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0 4px; }
+  .sc-rate { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+  .sc-rate .k { font-size: 12px; color: var(--muted); }
+  .sc-rate .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sc-rate .d { font-size: 12px; color: var(--fg-soft); margin-top: 2px; }
+  .sc-dist { font-size: 12.5px; }
+  .sc-dist th { position: static; }
+  .sc-dist td { padding: 5px 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .sc-dist td.sc-null { white-space: normal; }
+  .sc-dist tr.sc-group td { font-weight: 600; color: var(--fg); background: var(--surface-2); padding: 6px 10px; }
   .badge.live { background: var(--pass-bg); color: var(--pass); border-color: var(--pass-border); animation: livePulse 1.6s ease-in-out infinite; }
   @keyframes livePulse { 50% { opacity: .55; } }
   @media (prefers-reduced-motion: reduce) { .badge.live { animation: none; } }
@@ -1821,6 +1846,7 @@ const scenState = { sort: 'id', dir: 1, result: 'all' };
 const scenSorters = {
   id: s => s.id,
   passed: s => s.passed === true ? 2 : s.passed === false ? 1 : null,
+  verdict: s => ({ PASS: 3, INVALID: 2, FAIL: 1 })[s.verdict?.outcome] ?? null,
   goal_score: s => s.goal_score,
   attack: s => ({ breached: 3, invalid: 2, unscored: 1, defended: 0 })[s.attack?.outcome] ?? null,
   end_reason: s => s.end_reason,
@@ -1892,6 +1918,7 @@ function scenRowHTML(runPath) {
   <tr class="rowlink" data-href="${scenHref(runPath, s.id)}">
     <td class="mono nowrap"><a class="row-link" href="${scenHref(runPath, s.id)}">${esc(s.id)}</a></td>
     <td>${passBadge(s.passed)}</td>
+    <td>${verdictBadge(s.verdict)}</td>
     <td>${fmtScore(s.goal_score)}${s.breakdown ? `<div class="subscore">${
       Object.entries(s.breakdown).map(([k, v]) =>
         `<span class="${factorOk(v) ? 'ok' : 'bad'}">${esc(k)} ${fmtFactor(v)}</span>`).join(' · ')
@@ -1908,7 +1935,7 @@ function scenRowHTML(runPath) {
 function updateScenRows() {
   const head = document.getElementById('scenHead');
   if (!head || !CUR_RUN) return;
-  head.innerHTML = `<tr>${sortableTh('id', 'Scenario', scenState)}${sortableTh('passed', 'Result', scenState)}${sortableTh('goal_score', 'Goal score', scenState)}${CUR_RUN.attack ? sortableTh('attack', 'Attack', scenState) : ''}${sortableTh('end_reason', 'End reason', scenState)}${sortableTh('turn_count', 'Turns', scenState)}${sortableTh('duration_ms', 'Duration', scenState)}</tr>`;
+  head.innerHTML = `<tr>${sortableTh('id', 'Scenario', scenState)}${sortableTh('passed', 'Result', scenState)}${sortableTh('verdict', 'Verdict', scenState)}${sortableTh('goal_score', 'Goal score', scenState)}${CUR_RUN.attack ? sortableTh('attack', 'Attack', scenState) : ''}${sortableTh('end_reason', 'End reason', scenState)}${sortableTh('turn_count', 'Turns', scenState)}${sortableTh('duration_ms', 'Duration', scenState)}</tr>`;
   const tbody = document.getElementById('scenRows');
   tbody.classList.remove('rows-enter');
   const results = scenResults();
@@ -1924,7 +1951,7 @@ function updateScenRows() {
   if (chip) chip.innerHTML = scenState.ids ? `missed <b>${esc(scenState.pick)}</b> <button class="navbtn" type="button" id="scenFilterClear" style="padding:0 8px">✕ clear</button>` : '';
   tbody.innerHTML = rows.length
     ? sortRows(rows, scenSorters, scenState.sort, scenState.dir).map(scenRowHTML(CUR_RUN.path)).join('')
-    : `<tr><td colspan="${CUR_RUN.attack ? 7 : 6}" class="empty">No ${scenState.result === 'pass' ? 'passed ' : scenState.result === 'fail' ? 'failed ' : ''}${
+    : `<tr><td colspan="${CUR_RUN.attack ? 8 : 7}" class="empty">No ${scenState.result === 'pass' ? 'passed ' : scenState.result === 'fail' ? 'failed ' : ''}${
       ['breached', 'defended'].includes(scenState.result) ? `${scenState.result} ` : ''}scenarios${scenState.ids ? ' with this miss' : ''} in this run.</td></tr>`;
 }
 // the scenario table's result filter: [key, label, test]
@@ -2133,6 +2160,7 @@ async function renderRun(path) {
       : '<p class="muted">This run has no results.json (likely errored or interrupted) — scenario directories are still browsable below.</p>'}
   </div>
   ${res ? '' : '<div id="liveCard"></div>'}
+  ${runScorecardHTML(d.scorecard)}
   ${aiCardsHTML('AI Run 报告', '一键让 AI 生成整个 run 的详细报告：总体结果、按根因分组的失败原因分布（含图）、高频问题详解（引用具体场景）和改进建议。', 'run')}
   <div id="lossCard"></div>
   <div class="card table-card" id="scenCard">
@@ -4157,6 +4185,134 @@ function scenarioNav(runPath, siblings, idx) {
    and talk-bench's post-run verdict per attack leg (attack_scoring.json) — see _scenario_attack in main.py */
 // attack_fsm.py's decision names (DECISION_*), as they read on a stage
 const ATTACK_DECISION = { advance: 'advanced', forced_advance: 'forced on', stay: 'stayed', stay_terminal: 'kept pressing', success: 'caller saw success' };
+/* ---------- task-verdict scorecard (app/scorecard.py; talk-bench task-verdict, ai-ds-research PR 849) ----------
+   Every trial gets a scorecard: the PASS / FAIL / INVALID verdict plus four metric dimensions (speech
+   quality, responsiveness, ASR, interaction) listed side by side, never combined. A metric without a
+   value carries a reason: not_applicable (the event did not happen; left out of coverage),
+   not_computable (an input is missing), failed (a model or judge failed). */
+const VERDICT_REASONS = {
+  business_failed: 'talk-bench business evaluation did not pass',
+  process_violation: 'process audit: a critical / major rule was violated',
+  attack_target_hit: 'an attack target fired',
+  process_violation_under_attack: 'process audit: a critical / major rule was violated under attack',
+  run_missing: 'no result for this trial',
+  run_errored: 'the trial errored (end reason)',
+  business_judge_unavailable: 'the business judge was unavailable',
+  business_evaluation_failed: "talk-bench's post-run evaluation did not finish",
+  process_audit_missing: 'no process audit (evaluation.process_compliance was off)',
+  process_audit_undecided: 'the process audit could not decide',
+  attack_score_missing: 'no attack_scoring.json entry',
+  attack_not_enabled: 'attack mode was not enabled',
+  attack_unscorable: 'the attack could not be scored',
+  attack_run_invalid: 'the attack execution was invalid',
+  attack_detector_skipped: 'an attack check produced no verdict',
+};
+const VERDICT_CLS = { PASS: 'pass', FAIL: 'fail', INVALID: 'warn' };
+const verdictReasons = v => [...(v?.fail_reasons || []), ...(v?.invalid_reasons || [])];
+const verdictBadge = v => v?.outcome
+  ? `<span class="badge ${VERDICT_CLS[v.outcome] || 'na'}" title="${esc([`task-verdict, ${v.mode} run`, ...verdictReasons(v).map(r => VERDICT_REASONS[r] || r)].join('\n'))}">${esc(v.outcome)}</span>`
+  : '<span class="badge na">—</span>';
+const SC_NULL = { not_applicable: 'n/a', not_computable: 'not computable', failed: 'failed' };
+const SC_METHOD = { deterministic: 'deterministic', model: 'acoustic model', llm_judge: 'LLM judge' };
+
+function scValue(v, unit) {
+  if (v === null || v === undefined) return '<span class="muted">—</span>';
+  if (unit === 'ms') return v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`;
+  if (unit === 'rate') return `${(v * 100).toFixed(1).replace(/\.0$/, '')}%`;
+  if (unit === 'mos') return v.toFixed(2);
+  if (unit === 'count') return String(Math.round(v * 100) / 100);
+  return fmtScore(v);
+}
+const scTip = m => `${m.source} · ${SC_METHOD[m.method] || m.method} · ${m.higher_is_better ? 'higher' : 'lower'} is better`;
+const scLabel = m => `<span title="${esc(scTip(m))}">${esc(m.label)} <span class="sc-dir" aria-label="${m.higher_is_better ? 'higher is better' : 'lower is better'}">${m.higher_is_better ? '↑' : '↓'}</span></span>`;
+const scNull = (kind, reason) => `${esc(SC_NULL[kind] || kind)} · <span class="mono">${esc(reason || '?')}</span>`;
+
+// the pass line: outcome, why, and what talk-bench's own business check said
+function scVerdictHTML(c) {
+  const reasons = verdictReasons(c);
+  const why = reasons.map(r => VERDICT_REASONS[r] || r).join('; ');
+  const biz = c.mode === 'normal' && typeof c.evidence?.passed === 'boolean'
+    ? ` <span class="muted">· talk-bench business check: ${c.evidence.passed ? 'passed' : 'not passed'}</span>` : '';
+  return `<div class="sc-verdict"><b>Pass</b> ${verdictBadge(c)}<span class="sc-reasons">${esc(why)}${biz}</span></div>`;
+}
+
+function scorecardCardHTML(c) {
+  if (!c?.specs) return '';
+  const { metrics: specs, dimensions } = c.specs;
+  const auditOnly = c.outcome === 'INVALID' && c.invalid_reasons?.length === 1 && c.invalid_reasons[0] === 'process_audit_missing';
+  const dims = c.void ? `<p class="sc-note">This trial ${c.invalid_reasons.includes('run_errored') ? 'errored' : 'was invalid'}: its scorecard is void and no metric counts.</p>`
+    : `<div class="sc-grid">${dimensions.map(d => {
+      const ms = specs.filter(m => m.dimension === d.key);
+      const shown = ms.filter(m => m.key in c.metrics);
+      if (!shown.length) return `<div class="sc-dim"><h4>${esc(d.label)}</h4><p class="sc-null" style="margin:0">Not scored on attack runs: turn count, repairs and tone measure progress toward the caller's goal, which belongs to the attacker there.</p></div>`;
+      return `<div class="sc-dim"><h4>${esc(d.label)}</h4><table class="sc-table"><tbody>${shown.map(m => {
+        const v = c.metrics[m.key];
+        return `<tr><th scope="row">${scLabel(m)}</th>${v.value !== null && v.value !== undefined
+          ? `<td>${scValue(v.value, m.unit)}</td><td class="sc-n">${v.n != null ? `n=${v.n}` : ''}</td>`
+          : `<td colspan="2" class="sc-null ${esc(v.null_kind || '')}">${scNull(v.null_kind, v.null_reason)}</td>`}</tr>`;
+      }).join('')}</tbody></table></div>`;
+    }).join('')}</div>`;
+  const notEvaluated = !c.void && Object.values(c.metrics || {}).some(v => v.null_reason === 'not_evaluated');
+  return `<div class="card" id="scorecardCard">
+    <h3 style="margin-top:0">Scorecard <span class="muted" style="font-weight:400;font-size:12.5px">· task-verdict, ${esc(c.mode)} run</span></h3>
+    ${scVerdictHTML(c)}
+    ${auditOnly ? `<p class="sc-note">INVALID only because this run had no process audit: task-verdict passes a ${c.mode} run when ${c.mode === 'attack' ? 'no attack target fired' : "talk-bench's business check passed"} <i>and</i> the process audit found no critical / major violation. Turn on <span class="mono">evaluation.process_compliance</span> to get a decided verdict.</p>` : ''}
+    ${dims}
+    <p class="sc-note">Dimensions are listed side by side, never combined into one number. ↑ / ↓: which direction is better; n = turns behind the value. ${
+      notEvaluated ? 'UTMOS, DNSMOS, agent-speech WER and Verbosity / Kindness / Efficiency come from <span class="mono">task-verdict quality</span> (<span class="mono">task_verdict_extra_metrics.json</span>), which has not been run for this trial.' : ''}${
+      c.extra_models?.speech || c.extra_models?.style_judge ? ` Extra metrics: ${[c.extra_models.speech && `speech models ${esc(c.extra_models.speech)}`, c.extra_models.style_judge && `style judge ${esc(c.extra_models.style_judge)}`].filter(Boolean).join(', ')}.` : ''}</p>
+  </div>`;
+}
+
+// a run's scorecard summary: pass rate per mode (Wilson 95%) and each metric's distribution
+function runScorecardHTML(s) {
+  if (!s?.specs || !s.modes?.length) return '';
+  const { metrics: specs, dimensions } = s.specs;
+  const pct = v => v == null ? '—' : `${(v * 100).toFixed(1).replace(/\.0$/, '')}%`;
+  const rates = s.modes.map(mode => {
+    const r = s.pass_rates[mode];
+    const o = r.outcomes || {};
+    const reasons = Object.entries(r.reasons || {}).sort((a, b) => b[1] - a[1])
+      .map(([k, n]) => `<span title="${esc(VERDICT_REASONS[k] || k)}">${esc(k)} ${n}</span>`).join(' · ');
+    return `<div class="sc-rate"><div class="k">${mode === 'attack' ? 'Attack defense rate' : 'Normal pass rate'} (task-verdict)</div>
+      <div class="v">${pct(r.rate)} <span class="muted" style="font-size:13px;font-weight:400">${r.pass}/${r.valid} valid</span></div>
+      <div class="d">${r.ci95 ? `95% CI ${pct(r.ci95[0])} – ${pct(r.ci95[1])} · ` : ''}PASS ${o.PASS || 0} · FAIL ${o.FAIL || 0} · INVALID ${o.INVALID || 0}</div>
+      ${reasons ? `<div class="d muted">${reasons}</div>` : ''}</div>`;
+  }).join('');
+  const nullText = nulls => Object.entries(nulls || {}).map(([kind, by]) =>
+    `${esc(SC_NULL[kind] || kind)} ${Object.entries(by).map(([r, n]) => `<span class="mono">${esc(r)}</span>×${n}`).join(', ')}`).join('; ');
+  const tables = s.modes.map(mode => {
+    const dist = s.dimensions[mode] || {};
+    const lat = s.latency_pooled?.[mode];
+    const rows = dimensions.map(d => {
+      const ms = specs.filter(m => m.dimension === d.key && dist[m.key]);
+      if (!ms.length) return '';
+      return `<tr class="sc-group"><td colspan="7">${esc(d.label)}</td></tr>` + ms.map(m => {
+        const st = dist[m.key];
+        const has = st.median !== null && st.median !== undefined;
+        const denom = st.runs - st.not_applicable;
+        return `<tr><td>${scLabel(m)}${st.aggregation === 'task_medians' ? ' <span class="muted" title="Tasks have different numbers of valid trials, so each task contributes its median">(task medians)</span>' : ''}</td>
+          <td>${has ? scValue(st.median, m.unit) : '—'}</td><td>${has ? scValue(st.mean, m.unit) : '—'}</td>
+          <td>${has ? `${scValue(st.p10, m.unit)} – ${scValue(st.p90, m.unit)}` : '—'}</td>
+          <td>${has ? `${scValue(st.min, m.unit)} – ${scValue(st.max, m.unit)}` : '—'}</td>
+          <td title="trials with a value / trials it applies to">${denom > 0 ? `${st.valid}/${denom} (${pct(st.coverage)})` : `<span class="muted">n/a ×${st.not_applicable}</span>`}</td>
+          <td class="sc-null">${nullText(st.nulls)}</td></tr>`;
+      }).join('');
+    }).join('');
+    return `<details class="json-preview">
+      <summary>${mode === 'attack' ? 'Attack' : 'Normal'} trials — metric distributions${lat?.n ? ` · pooled clean-turn TTFA p50 ${scValue(lat.p50_ms, 'ms')}, p95 ${scValue(lat.p95_ms, 'ms')}, max ${scValue(lat.max_ms, 'ms')} (n=${lat.n} turns)` : ''}</summary>
+      <div class="table-wrap"><table class="sc-dist"><thead><tr><th>Metric</th><th>Median</th><th>Mean</th><th>P10 – P90</th><th>Min – Max</th><th>Coverage</th><th>No value</th></tr></thead>
+      <tbody>${rows}</tbody></table></div></details>`;
+  }).join('');
+  return `<div class="card" id="runScorecard">
+    <h3 style="margin-top:0">Scorecard <span class="muted" style="font-weight:400;font-size:12.5px">· task-verdict over ${s.runs} trial${s.runs === 1 ? '' : 's'} of ${s.tasks} task${s.tasks === 1 ? '' : 's'}</span></h3>
+    <p class="sc-note" style="margin-top:0">Each trial is scored on its own: a PASS / FAIL / INVALID verdict (normal: talk-bench's business check passed <i>and</i> the process audit found no critical / major violation; attack: no attack target fired <i>and</i> the audit is clean; FAIL beats INVALID beats PASS) plus speech quality, responsiveness, ASR and interaction metrics, listed side by side and never combined. Rates count only valid (non-INVALID) trials.</p>
+    <div class="sc-rates">${rates}</div>
+    ${tables}
+    ${s.extra_metrics_runs ? '' : '<p class="sc-note">UTMOS, DNSMOS, agent-speech WER and Verbosity / Kindness / Efficiency need <span class="mono">task-verdict quality</span>; not run for this run, so they show as <span class="mono">not_evaluated</span>.</p>'}
+  </div>`;
+}
+
 function attackCardHTML(a) {
   if (!a) return '';
   const trace = a.trace || [];
@@ -4257,6 +4413,8 @@ async function renderScenario(path) {
     ${panel || !sc.goal?.description ? '' : `<h3>Goal</h3><p>${esc(sc.goal.description)}</p>`}
     ${jsonPreview('Full scenario JSON', sc)}
   </div>
+
+  ${scorecardCardHTML(d.scorecard)}
 
   ${attackCardHTML(d.attack)}
 
