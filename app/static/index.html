@@ -2227,16 +2227,17 @@ async function renderRun(path) {
 
 /* ---------- LLM calls (recorded by tools/llm_proxy.py) ---------- */
 // Each call comes as a summary (latency, tokens, output); the full prompt loads when its details open.
-function mergeLlmCalls(items, calls) {
-  if (!calls?.length) return items;
-  const llm = calls.map((c, i) => ({ ...c, kind: 'llm', timestamp: c.t, llm_index: i }));
-  const out = [];
-  let j = 0;
-  for (const it of items) {
-    while (j < llm.length && it.timestamp != null && llm[j].timestamp <= it.timestamp) out.push(llm[j++]);
-    out.push(it);
-  }
-  return out.concat(llm.slice(j));
+// Everything in the timeline, LLM calls included, in the order of the time it shows. With audio a turn shows where
+// its speech starts, which is seconds before Talkdesk logs it (ASR ends after the caller stops; an agent message is
+// logged before it is spoken), so ordering turns by their logged time put calls made while the caller was still
+// speaking above the caller's turn. An item with no time stays right after the one before it.
+function mergeLlmCalls(items, calls, align) {
+  const shownAt = x => x.kind === 'turn' && x.span && align ? align.origin + x.span[0] : x.timestamp;
+  let prev = -Infinity;
+  const keyed = items.map(x => ({ x, at: prev = shownAt(x) ?? prev }));
+  const llm = (calls || []).map((c, i) => ({ x: { ...c, kind: 'llm', timestamp: c.t, llm_index: i }, at: c.t ?? Infinity }));
+  // stable sort, calls first: a call sent at the same moment a message was logged goes above it
+  return [...llm, ...keyed].sort((a, b) => (a.at > b.at) - (a.at < b.at)).map(k => k.x);
 }
 
 const fmtMs = ms => ms == null ? '—' : ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + ' s' : Math.round(ms) + ' ms';
@@ -2931,8 +2932,9 @@ const fmtClock = s => {
 // speech starts, a tool call when it ran; a turn whose speech wasn't located shows when it was
 // finalized (logged, for records.json), marked ≈. A text run has no wav, so its times count from
 // the first event. `transcript` (from records.json, Talkdesk Autopilot runs) keeps each message
-// apart, in the platform's order, with the agent's internal hand-offs as notes; without it
-// conversation.json's turns and tool_log.json's calls are merged by time.
+// apart, with the agent's internal hand-offs as notes; without it conversation.json's turns and
+// tool_log.json's calls are merged. Either way the items, with the LLM calls, are listed in the
+// order of the times they show (mergeLlmCalls).
 function renderTimeline(d, align) {
   let n = 0;
   let items = d.transcript ? d.transcript.map(x => x.kind === 'turn' ? { ...x, i: n++ } : x) : [
@@ -2941,7 +2943,7 @@ function renderTimeline(d, align) {
     ...(d.tool_log || []).map((c, i) => ({ ...c, kind: 'tool', log_index: i })),
   // stable sort; items without a timestamp keep their original relative position at the end
   ].sort((a, b) => (a.timestamp ?? Infinity) - (b.timestamp ?? Infinity));
-  items = mergeLlmCalls(items, d.llm_calls);
+  items = mergeLlmCalls(items, d.llm_calls, align);
   if (!items.length) return '<p class="muted">No conversation.json</p>';
   const t0 = items.reduce((m, x) => x.timestamp != null && x.timestamp < m ? x.timestamp : m, Infinity);
   const fmtT = ts => ts == null || t0 === Infinity ? '' : '+' + (ts - t0).toFixed(1) + 's';
