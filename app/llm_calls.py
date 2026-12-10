@@ -12,6 +12,11 @@ where the platform sends which key — on a viewer behind a public link that wou
 A model with its own endpoint (base_url) would reach it directly, past tools/llm_proxy.py, so its calls would be
 missing from every trial's LLM call list. While the proxy is up, the page saves such a base URL as
 <proxy>/via/<scheme>/<host>/<path> (the proxy forwards it unchanged and records it), and shows the real URL back.
+
+Only models that answered a real request (app/llm_model_check.py) are offered in the call pickers: the platform's
+config lists models its local Azure resource doesn't have. A new model is checked before it is saved. Anyone may add
+a fine-tuned model on Baseten (its key can only go to Baseten); any other endpoint (a local vLLM / llama.cpp /
+Ollama server, ...) stays admin-only, since its base_url decides where a key goes.
 """
 from __future__ import annotations
 
@@ -28,6 +33,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
+
+from app.llm_model_check import BASETEN_KEY_ENV, ModelChecks, baseten_base_url, is_baseten
 
 _HISTORY_MAX_READ = 2000
 _history_lock = threading.Lock()
@@ -54,17 +61,43 @@ def unvia(proxy: str, base_url: str | None) -> tuple[str | None, bool]:
 def build_router(h: SimpleNamespace) -> APIRouter:
     """h: api (platform base URL), ensure_token() -> token file Path, require_local(request), is_admin(request),
     jobs() -> list of test job dicts, public_job(job), data_dir, static_dir, is_local_job(job),
-    proxy (tools/llm_proxy.py base URL), proxy_up() -> bool."""
+    proxy (tools/llm_proxy.py base URL), proxy_up() -> bool, platform_dir (the ai-agent-system checkout)."""
     router = APIRouter()
     history_file: Path = h.data_dir / ".llm_call_config_history.jsonl"
+    checks = ModelChecks(h.platform_dir, h.proxy, h.data_dir, via_proxy)
 
-    def overview(recent: int) -> dict[str, Any]:
-        """The platform's /dev/llm-calls, each model's base URL shown without the proxy's /via/ wrapping."""
+    def overview(recent: int, check: bool = True) -> dict[str, Any]:
+        """The platform's /dev/llm-calls, each model's base URL shown without the proxy's /via/ wrapping and with
+        its check; models with no fresh check get one in the background."""
         _, o = call_platform("GET", f"?recent={recent}")
-        for m in (o or {}).get("models", []) if isinstance(o, dict) else []:
+        models = (o or {}).get("models", []) if isinstance(o, dict) else []
+        for m in models:
             if m.get("base_url"):
                 m["base_url"], m["via_proxy"] = unvia(h.proxy, m["base_url"])
+        if check:
+            checks.schedule(models)
+            for m in models:
+                m["check"] = checks.view(m)
         return o or {}
+
+    def candidate(key: str, body: dict[str, Any]) -> dict[str, Any]:
+        """A model request as the overview would show it once saved, for checking it first."""
+        real = unvia(h.proxy, (body.get("base_url") or "").strip())[0] or None
+        env = (body.get("api_key_env") or "").strip() or None
+        return {**body, "key": key, "base_url": real, "via_proxy": bool(real) and h.proxy_up(),
+                "api_key_env": env, "api_key": f"env:{env}" if env else "shared"}
+
+    def require_may_add(request: Request, body: dict[str, Any], key: str | None = None, models: list | None = None) -> None:
+        """Admins may add any model; anyone else only a Baseten one, and may replace only a Baseten one."""
+        if h.is_admin(request):
+            return
+        if not is_baseten(body):
+            raise HTTPException(status_code=403, detail=(
+                f"from this link only a Baseten model can be added (https://model-<id>.api.baseten.co/..., "
+                f"openai_compatible, key {BASETEN_KEY_ENV}); other endpoints only in the viewer opened at localhost"))
+        old = next((m for m in models or [] if m.get("key") == key), None)
+        if old is not None and not (old.get("runtime") and is_baseten({**old, "api_key_env": old.get("api_key_env")})):
+            raise HTTPException(status_code=403, detail=f"{key!r} is not a Baseten model added here; pick another key")
 
     def call_platform(method: str, path: str, body: Any = None, timeout: float = 10) -> tuple[int, Any]:
         token = h.ensure_token().read_text().strip()
@@ -148,7 +181,7 @@ def build_router(h: SimpleNamespace) -> APIRouter:
             out_jobs.append({**h.public_job(j), "llm_setup": setup and {k: setup.get(k) for k in ("at", "default_model", "calls", "models")},
                              "llm_changes_during": len(during)})
         return {"platform": h.api, "overview": o, "jobs": out_jobs, "proxy": h.proxy,
-                "local": h.is_admin(request), "calls_editable": True,
+                "local": h.is_admin(request), "calls_editable": True, "baseten_key_env": BASETEN_KEY_ENV,
                 "history": [e for e in hist if e.get("action") != "observed"][-30:][::-1],
                 "now": datetime.now(timezone.utc).isoformat()}
 
@@ -159,22 +192,76 @@ def build_router(h: SimpleNamespace) -> APIRouter:
         body = await request.json()
         model = (body if isinstance(body, dict) else {}).get("model") or None
         if model is not None:
-            o = overview(0)
-            known = {m.get("key") for m in o.get("models", [])} | {o.get("default_model")}
-            if model not in known:
+            o = overview(0, check=False)
+            m = next((x for x in o.get("models", []) if x.get("key") == model), None)
+            if m is None:
                 raise HTTPException(status_code=400, detail=f"unknown model {model!r}: pick one of the platform's models")
+            r = checks.result(m)
+            if r is None or (not r["ok"] and checks.stale(m, time.time())):
+                r = checks.check(m)
+            if not r["ok"]:
+                raise HTTPException(status_code=400, detail=f"{model} did not answer its check, so no call can use it: {r.get('error')}")
         call_platform("PUT", f"/calls/{quote(prompt_name, safe='')}", {"model": model})
         record("call", prompt_name, model)
         return {"ok": True}
 
-    @router.put("/api/llm-calls/models/{key:path}")
-    async def api_put_model(key: str, request: Request):
-        h.require_local(request)
+    async def model_body(request: Request) -> dict[str, Any]:
         body = await request.json()
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="body must be a JSON object")
         if "api_key" in body:
             raise HTTPException(status_code=400, detail="send api_key_env (the variable's name), never the key itself")
+        if body.get("extra_body"):
+            try:
+                if not isinstance(json.loads(body["extra_body"]), dict):
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="extra_body must be a JSON object")
+        return body
+
+    @router.post("/api/llm-calls/check")
+    async def api_check_models(request: Request):
+        """Check models again now (every one, or body {"key": ...}); results arrive with the next GET."""
+        body = await request.json() if (await request.body()) else {}
+        models = overview(0, check=False).get("models", [])
+        key = (body or {}).get("key")
+        return {"started": checks.schedule([m for m in models if not key or m.get("key") == key], force=True)}
+
+    @router.post("/api/llm-calls/models/test")
+    async def api_test_model(request: Request):
+        """Check a model before saving it: body {key, ...the model request}."""
+        body = await model_body(request)
+        key = (body.pop("key", None) or "").strip() or "new-model"
+        require_may_add(request, body)
+        return checks.probe(candidate(key, body))
+
+    @router.post("/api/llm-calls/models/discover")
+    async def api_discover_models(request: Request):
+        """The model ids an OpenAI-compatible endpoint serves, for the add form: body {base_url, provider_type,
+        api_key_env} or {baseten_id}."""
+        body = await model_body(request)
+        if body.get("baseten_id"):
+            body = {"base_url": baseten_base_url(str(body["baseten_id"]).strip()), "provider_type": "openai_compatible",
+                    "api_key_env": BASETEN_KEY_ENV}
+        if not (body.get("base_url") or "").strip():
+            raise HTTPException(status_code=400, detail="base_url is required")
+        require_may_add(request, body)
+        try:
+            return {"base_url": body["base_url"], "models": checks.list_models(candidate("probe", body))}
+        except ValueError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+
+    @router.put("/api/llm-calls/models/{key:path}")
+    async def api_put_model(key: str, request: Request):
+        body = await model_body(request)
+        o = overview(0, check=False)
+        require_may_add(request, body, key, o.get("models", []))
+        if key in {m.get("key") for m in o.get("models", []) if not m.get("runtime")} | {o.get("default_model")}:
+            raise HTTPException(status_code=400, detail=f"{key!r} is a model from application.properties; pick another key")
+        # only a model that answers goes in: a broken one would fail every call that picks it
+        r = checks.probe(candidate(key, body))
+        if not r["ok"]:
+            raise HTTPException(status_code=400, detail=f"not saved: {key} did not answer its check: {r.get('error')}")
         shown = {k: v for k, v in body.items() if v not in (None, "")}
         if isinstance(body.get("base_url"), str) and body["base_url"].strip():
             real = unvia(h.proxy, body["base_url"].strip())[0]
@@ -183,13 +270,15 @@ def build_router(h: SimpleNamespace) -> APIRouter:
             shown["base_url"] = real
         call_platform("PUT", f"/models/{quote(key, safe='')}", body)
         record("model", key, shown)
-        return {"ok": True}
+        checks.schedule([m for m in overview(0, check=False).get("models", []) if m.get("key") == key], force=True)
+        return {"ok": True, "check": r}
 
     @router.delete("/api/llm-calls/models/{key:path}")
     def api_delete_model(key: str, request: Request):
         h.require_local(request)
         call_platform("DELETE", f"/models/{quote(key, safe='')}")
         record("model_removed", key, None)
+        checks.forget(key)
         return {"ok": True}
 
     @router.delete("/api/llm-calls/recent")

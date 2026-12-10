@@ -198,6 +198,14 @@ from the ones the local platform holds; picking one also fills in the MCP server
 A test refuses to start while the platform does not answer. Override the defaults with
 `VIEWER_LOCAL_AGENT_API`, `VIEWER_LOCAL_AGENT_TOKEN_FILE` and `VIEWER_LOCAL_LLM_PROXY` in the viewer's `.env`.
 
+The LLM calls page (`#/llm`) picks the model of each LLM call of that platform. Every model is checked with one
+real request shaped like the platform's (tool included, through the LLM proxy without being recorded); the call
+pickers offer only the ones that answered, and the rest are listed with their error under Models. New models are
+added on its Models tab: **Baseten** (a model ID; Find models fills in the served name), **Local server** (any
+OpenAI-compatible server on the platform's host: vLLM, SGLang, llama.cpp, Ollama, LM Studio) or **Other**; a model is
+saved only after it answers. The checks read the keys from ai-agent-system's quarkus `.env`
+(`VIEWER_AI_AGENT_SYSTEM_DIR`, default `../ai-agent-system`) and keep their results in `data/.llm_model_checks.json`.
+
 ### Scheduled tests
 
 **Schedule…** next to *Start test* saves the editor's test (agent YAML, source / domain / split,

@@ -20,7 +20,22 @@ const LLM_GROUPS = [
 ];
 const LLM_TABS = [['calls', 'Call models'], ['models', 'Models'], ['recent', 'Recent calls'], ['tests', 'Tests'], ['history', 'History']];
 const LLM_EFFORTS = ['', 'minimal', 'low', 'medium', 'high'];
-const llmState = { data: null, editing: null, tab: 'calls', filter: 'all', q: '', busy: false };
+const llmState = { data: null, editing: null, tab: 'calls', filter: 'all', q: '', busy: false, source: 'baseten', names: [] };
+/* Where a new model lives. Each source fills the form with settings that suit it; anyone may add a Baseten model,
+   the others only in the viewer opened at localhost (their base URL decides where a key goes). */
+const LLM_SOURCES = [
+  ['baseten', 'Baseten', 'A model deployed on Baseten (e.g. a fine-tune): give its model ID'],
+  ['local', 'Local server', 'An OpenAI-compatible server on the platform\'s host: vLLM, SGLang, llama.cpp, Ollama, LM Studio…'],
+  ['custom', 'Other', 'Any endpoint, every setting by hand'],
+];
+const LLM_SOURCE_DEFAULTS = {
+  baseten: { provider_type: 'openai_compatible', api_key_env: 'BASETEN_API_KEY', timeout_seconds: 60, max_completion_tokens: 2048, temperature: 0, fold_system_messages: true, disable_thinking_mode: true },
+  local: { provider_type: 'openai_compatible', api_key_env: '', base_url: 'http://127.0.0.1:8000/v1', timeout_seconds: 60, max_completion_tokens: 2048, temperature: 0, fold_system_messages: true, disable_thinking_mode: true },
+  custom: {},
+};
+const llmBasetenId = s => { const m = /model-([a-z0-9]+)\.api\.baseten\.co/i.exec(s || ''); return m ? m[1].toLowerCase() : (/^[a-z0-9]+$/i.test((s || '').trim()) ? s.trim().toLowerCase() : ''); };
+const llmBasetenUrl = id => `https://model-${id}.api.baseten.co/environments/production/sync/v1`;
+const llmOk = m => m.check && m.check.state === 'ok';
 const LLM_RESET_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
 
 (function llmStyles() {
@@ -92,6 +107,28 @@ const LLM_RESET_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="no
   .llm-opt { font-size: 11.5px; padding: 1px 7px; border-radius: 6px; background: var(--surface-2); color: var(--fg-soft); border: 1px solid var(--border-soft); }
   .llm-model .job-actions { margin-top: auto; padding-top: 2px; }
   .llm-lock { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+  .llm-check { font-size: 12px; line-height: 1.45; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+  .llm-check.ok { color: var(--pass); }
+  .llm-check.failed { color: var(--fail); overflow-wrap: anywhere; }
+  .llm-check.checking, .llm-check.unchecked { color: var(--muted); }
+  .llm-check .muted { color: var(--muted); }
+  .llm-model.is-failed { opacity: .85; box-shadow: none; }
+  .llm-hidden { margin: 4px 0 16px; }
+  .llm-hidden > summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 6px 0; }
+  .llm-hidden > summary b { color: var(--fg); }
+  .llm-hidden .llm-models { margin-top: 8px; }
+  .llm-models-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; font-size: 12.5px; color: var(--muted); }
+  .llm-models-bar .navbtn { margin-left: auto; }
+  .llm-src { margin: 0 0 6px; }
+  .llm-src-help { font-size: 12.5px; color: var(--muted); margin: 0 0 14px; }
+  .llm-find { display: flex; gap: 8px; align-items: center; }
+  .llm-find input { flex: 1; min-width: 0; }
+  .llm-adv { grid-column: 1 / -1; border-top: 1px solid var(--border-soft); padding-top: 10px; }
+  .llm-adv > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+  .llm-adv .form-grid { margin-top: 12px; }
+  .llm-result { font-size: 12.5px; white-space: pre-wrap; }
+  .llm-result.ok { color: var(--pass); }
+  .llm-result.bad { color: var(--fail); }
 
   .llm-setup { font-size: 12px; line-height: 1.5; max-width: 340px; white-space: normal; }
   .llm-num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -137,12 +174,16 @@ function llmFallback(c, d) {
   return c.group === 'agent' ? "Default: the agent's own model" : `Default: ${d.overview.default_model}`;
 }
 
+/* Only models that answered their check; a call still set to one that failed keeps it, marked, so the picker
+   shows the truth. Models still being checked are listed disabled. */
 function llmOptionsHTML(d, selected) {
-  const ms = d.overview.models;
-  const opt = m => `<option value="${esc(m.key)}"${selected === m.key ? ' selected' : ''}>${esc(m.key)}${m.runtime ? ' ★' : ''}</option>`;
+  const ms = d.overview.models.filter(m => llmOk(m) || m.key === selected);
+  const opt = m => `<option value="${esc(m.key)}"${selected === m.key ? ' selected' : ''}>${esc(m.key)}${m.runtime ? ' ★' : ''}${llmOk(m) ? '' : ' — unavailable'}</option>`;
   const shared = ms.filter(m => !m.base_url), own = ms.filter(m => m.base_url);
+  const pending = d.overview.models.filter(m => m.check && ['checking', 'unchecked'].includes(m.check.state) && m.key !== selected);
   return (shared.length ? `<optgroup label="Azure (shared endpoint)">${shared.map(opt).join('')}</optgroup>` : '')
-    + (own.length ? `<optgroup label="Own endpoint">${own.map(opt).join('')}</optgroup>` : '');
+    + (own.length ? `<optgroup label="Own endpoint">${own.map(opt).join('')}</optgroup>` : '')
+    + (pending.length ? `<optgroup label="Being checked">${pending.map(m => `<option disabled>${esc(m.key)} — checking…</option>`).join('')}</optgroup>` : '');
 }
 
 function llmCallRowHTML(c, d) {
@@ -165,6 +206,8 @@ function llmCallRowHTML(c, d) {
       <button class="icon-btn llm-reset" type="button" data-llm-reset="${esc(c.prompt_name)}" title="Back to ${esc(llmFallback(c, d).toLowerCase())}" aria-label="Reset ${esc(name)} to its default model"${set ? '' : ' hidden'}${lock}>${LLM_RESET_ICON}</button>
     </div>
     <div class="llm-stats">${stats}</div>
+    ${set && (d.overview.models.find(m => m.key === c.runtime_model)?.check?.state === 'failed')
+      ? `<div class="llm-err">${esc(c.runtime_model)} failed its check, so this call's requests fail: pick another model or reset it.</div>` : ''}
     ${c.last_error ? `<div class="llm-err" title="${esc(c.last_error)}">Last error: ${esc(c.last_error.slice(0, 200))}</div>` : ''}
   </div>`;
 }
@@ -203,19 +246,30 @@ function llmKpisHTML(d) {
   const nSet = o.calls.filter(c => c.runtime_model).length;
   return `<div class="chip"><div class="k">Default model</div><div class="v mono" title="${esc(o.default_model)}">${esc(o.default_model)}</div></div>
     <div class="chip"><div class="k">Custom calls</div><div class="v">${nSet} <small>/ ${o.calls.length}</small></div></div>
-    <div class="chip"><div class="k">Models</div><div class="v">${o.models.length}</div></div>
+    <div class="chip"><div class="k" title="Models that answered a real request / all the platform lists">Usable models</div><div class="v">${o.models.filter(llmOk).length} <small>/ ${o.models.length}</small></div></div>
     <div class="chip"><div class="k" title="Since the platform started">LLM calls</div><div class="v">${calls.toLocaleString()}</div></div>
     <div class="chip"><div class="k">Errors</div><div class="v${errors ? ' bad' : ''}">${errors.toLocaleString()}</div></div>`;
 }
 
 function llmTabsHTML(d) {
-  const n = { models: d.overview.models.length, recent: d.overview.recent.length, tests: d.jobs.length };
+  const n = { models: d.overview.models.filter(llmOk).length, recent: d.overview.recent.length, tests: d.jobs.length };
   return LLM_TABS.map(([id, label]) => `<button type="button" role="tab" id="llm-tab-${id}" aria-controls="llm-panel-${id}"
     aria-selected="${llmState.tab === id}" class="${llmState.tab === id ? 'active' : ''}" data-llm-tab="${id}">${label}${n[id] != null ? `<span class="seg-n">${n[id]}</span>` : ''}</button>`).join('');
 }
 
+function llmCheckHTML(m) {
+  const c = m.check || { state: 'unchecked' };
+  const when = c.at ? ` <span class="muted">· ${fmtElapsed(c.at)} ago</span>` : '';
+  if (c.state === 'ok') return `<div class="llm-check ok">✓ Answered in ${llmMs(c.ms)}${c.tool_call ? ' with a tool call' : ' (text, no tool call)'}${when}</div>`;
+  if (c.state === 'failed') return `<div class="llm-check failed" title="${esc(c.error || '')}">✗ ${esc((c.error || 'failed').slice(0, 220))}${when}</div>`;
+  return `<div class="llm-check ${c.state}">${c.state === 'checking' ? 'Checking…' : 'Not checked yet'}</div>`;
+}
+
+function llmIsBaseten(m) { return !!llmBasetenId(m.base_url) && /\.api\.baseten\.co/i.test(m.base_url || ''); }
+
 function llmModelCardHTML(m, d) {
   const lock = d.local === false ? ' disabled' : '';
+  const canEdit = m.runtime && (d.local !== false || llmIsBaseten(m));
   const isDefault = m.key === d.overview.default_model;
   const tags = [isDefault ? '<span class="badge pass">default</span>' : '', m.runtime ? '<span class="badge set">added here ★</span>' : '<span class="badge na">application.properties</span>',
     m.base_url ? (m.via_proxy ? '<span class="badge na" title="Sent through the LLM proxy, so its calls show in each trial\'s LLM calls">recorded</span>'
@@ -230,8 +284,10 @@ function llmModelCardHTML(m, d) {
   if (m.disable_thinking_mode) opts.push('thinking off');
   if (m.fold_system_messages) opts.push('folds system messages');
   if (m.context_window_tokens) opts.push(`${Math.round(m.context_window_tokens / 1000)}k context`);
-  return `<article class="llm-model${isDefault ? ' is-default' : ''}">
-    <div class="llm-model-head"><div class="llm-model-key">${esc(m.key)}</div></div>
+  return `<article class="llm-model${isDefault ? ' is-default' : ''}${m.check?.state === 'failed' ? ' is-failed' : ''}">
+    <div class="llm-model-head"><div class="llm-model-key">${esc(m.key)}</div>
+      <button class="icon-btn llm-reset" type="button" data-llm-recheck="${esc(m.key)}" title="Check ${esc(m.key)} again" aria-label="Check ${esc(m.key)} again"${m.check?.state === 'checking' ? ' disabled' : ''}>${LLM_RESET_ICON}</button></div>
+    ${llmCheckHTML(m)}
     <div class="llm-model-tags">${tags}</div>
     <dl class="llm-kv">
       <dt>Endpoint</dt><dd>${m.base_url ? `<span class="mono">${esc(m.base_url)}</span>` : 'Shared Azure endpoint'}${m.provider_type ? ` <span class="muted">· ${esc(m.provider_type)}</span>` : ''}</dd>
@@ -240,14 +296,19 @@ function llmModelCardHTML(m, d) {
       <dt>Used by</dt><dd>${m.used_by.length ? m.used_by.map(p => esc(llmShort(p))).join(', ') : '<span class="muted">no call picks it</span>'}</dd>
     </dl>
     ${opts.length ? `<div class="llm-opts">${opts.map(o => `<span class="llm-opt">${o}</span>`).join('')}</div>` : ''}
-    ${d.local === false ? '' : `<div class="job-actions">${m.runtime
-      ? `<button class="navbtn" type="button" data-llm-edit="${esc(m.key)}"${lock}>Edit</button><button class="navbtn danger" type="button" data-llm-del="${esc(m.key)}"${lock}>Remove</button>`
-      : `<button class="navbtn" type="button" data-llm-copy="${esc(m.key)}"${lock} title="Start a new model from these settings">Copy…</button>`}</div>`}
+    ${canEdit || d.local !== false ? `<div class="job-actions">${m.runtime
+      ? `<button class="navbtn" type="button" data-llm-edit="${esc(m.key)}">Edit</button>${d.local === false ? '' : `<button class="navbtn danger" type="button" data-llm-del="${esc(m.key)}"${lock}>Remove</button>`}`
+      : `<button class="navbtn" type="button" data-llm-copy="${esc(m.key)}"${lock} title="Start a new model from these settings">Copy…</button>`}</div>` : ''}
   </article>`;
 }
 
+/* Usable (and still-checking) models first; the ones that failed their check behind a disclosure, with why. */
 function llmModelsHTML(d) {
-  return d.overview.models.map(m => llmModelCardHTML(m, d)).join('');
+  const ms = d.overview.models, failed = ms.filter(m => m.check?.state === 'failed'), shown = ms.filter(m => m.check?.state !== 'failed');
+  const open = document.getElementById('llmHiddenModels')?.open ? ' open' : '';
+  return `<div class="llm-models">${shown.map(m => llmModelCardHTML(m, d)).join('') || '<div class="muted">No model has passed its check yet.</div>'}</div>
+    ${failed.length ? `<details class="llm-hidden" id="llmHiddenModels"${open}><summary><b>${failed.length} model${failed.length === 1 ? '' : 's'} not usable</b> — listed by the platform but did not answer a real request, so the call pickers leave ${failed.length === 1 ? 'it' : 'them'} out</summary>
+      <div class="llm-models">${failed.map(m => llmModelCardHTML(m, d)).join('')}</div></details>` : ''}`;
 }
 
 function llmSetupHTML(s) {
@@ -295,44 +356,79 @@ function llmHistoryHTML(d) {
 
 function llmFormHTML(d) {
   const f = llmState.editing || {};
+  const src = llmState.source, admin = d.local !== false;
   const v = k => esc(f[k] ?? '');
+  const srcBtn = ([id, label]) => {
+    const off = !admin && id !== 'baseten';
+    return `<button type="button" data-llm-src="${id}" class="${src === id ? 'active' : ''}" aria-pressed="${src === id}"${off ? ' disabled title="Only in the viewer opened at localhost"' : ''}>${label}</button>`;
+  };
+  const names = llmState.names.map(n => `<option value="${esc(n)}">`).join('');
   return `
+    <div class="seg llm-src" role="group" aria-label="Where the model runs">${LLM_SOURCES.map(srcBtn).join('')}</div>
+    <p class="llm-src-help">${esc(LLM_SOURCES.find(x => x[0] === src)[2])}. It is saved only after it answers one real request, and is then offered in every call picker.</p>
     <div class="form-grid">
-      <div class="field"><label for="lmKey">Model key</label><input id="lmKey" value="${v('key')}" placeholder="baseten-qwen" spellcheck="false"><span class="help">The name the call pickers offer; not one from application.properties.</span></div>
-      <div class="field"><label for="lmName">Model name sent</label><input id="lmName" value="${v('model_name')}" placeholder="Qwen/Qwen3-32B (empty: the key)" spellcheck="false"></div>
-      <div class="field wide"><label for="lmUrl">Base URL</label><input id="lmUrl" value="${v('base_url')}" placeholder="https://model-xxxx.api.baseten.co/environments/production/sync/v1 (empty: shared Azure endpoint)" spellcheck="false"></div>
-      <div class="field"><label for="lmProv">Provider type</label><select id="lmProv">${['', 'openai_compatible', 'azure'].map(p =>
-        `<option value="${p}"${(f.provider_type || '') === p ? ' selected' : ''}>${p || '(platform default)'}</option>`).join('')}</select></div>
-      <div class="field"><label for="lmKeyEnv">API key variable</label><input id="lmKeyEnv" value="${v('api_key_env')}" placeholder="BASETEN_API_KEY" spellcheck="false"><span class="help">Name of an env var / .env entry of ai-agent-system. The key itself never leaves the platform.</span></div>
-      <div class="field"><label for="lmTimeout">Timeout (s)</label><input id="lmTimeout" type="number" min="1" value="${v('timeout_seconds')}"></div>
-      <div class="field"><label for="lmMax">Max completion tokens</label><input id="lmMax" type="number" min="1" value="${v('max_completion_tokens')}"></div>
-      <div class="field"><label for="lmTemp">Temperature</label><input id="lmTemp" type="number" step="0.05" min="0" max="2" value="${v('temperature')}"></div>
-      <div class="field"><label for="lmEffort">Reasoning effort</label><select id="lmEffort">${LLM_EFFORTS.map(e =>
-        `<option value="${e}"${(f.reasoning_effort || '') === e ? ' selected' : ''}>${e || '(none)'}</option>`).join('')}</select></div>
-      <div class="field"><label>Options</label>
-        <label class="check"><input type="checkbox" id="lmFold"${f.fold_system_messages ? ' checked' : ''}> fold system messages (models that take one system message)</label>
-        <label class="check"><input type="checkbox" id="lmNoTemp"${f.ignore_temperature ? ' checked' : ''}> don't send temperature</label>
-        <label class="check"><input type="checkbox" id="lmNoThink"${f.disable_thinking_mode ? ' checked' : ''}> disable thinking mode</label></div>
-      <div class="field wide"><label for="lmExtra">Extra request body (JSON object)</label><textarea id="lmExtra" rows="3" style="min-height:60px" spellcheck="false" placeholder='{"chat_template_kwargs": {"enable_thinking": false}}'>${v('extra_body')}</textarea></div>
+      ${src === 'baseten' ? `<div class="field wide"><label for="lmBtId">Baseten model ID</label>
+        <div class="llm-find"><input id="lmBtId" value="${esc(llmBasetenId(f.base_url) || '')}" placeholder="w522e0pw — or paste the model's URL" spellcheck="false" autocomplete="off">
+          <button class="navbtn" type="button" id="lmFind">Find models</button></div>
+        <span class="help">From the Baseten dashboard (model-<b>xxxxxxxx</b>.api.baseten.co). The key is the platform's ${esc(d.baseten_key_env || 'BASETEN_API_KEY')}.</span></div>`
+      : `<div class="field wide"><label for="lmUrl">Base URL</label>
+        <div class="llm-find"><input id="lmUrl" value="${v('base_url')}" placeholder="${src === 'local' ? 'http://127.0.0.1:8000/v1' : 'https://…/v1 (empty: the shared Azure endpoint)'}" spellcheck="false" autocomplete="off">
+          <button class="navbtn" type="button" id="lmFind">Find models</button></div>
+        <span class="help">${src === 'local' ? 'As the platform reaches it (same host). vLLM / SGLang: http://127.0.0.1:8000/v1 · llama.cpp: :8080/v1 · Ollama: :11434/v1 · LM Studio: :1234/v1' : 'The OpenAI-compatible base URL, ending before /chat/completions.'}</span></div>`}
+      <div class="field"><label for="lmName">Model name sent</label><input id="lmName" list="lmNames" value="${v('model_name')}" placeholder="${src === 'custom' ? 'empty: the key' : 'Find models fills this'}" spellcheck="false" autocomplete="off"><datalist id="lmNames">${names}</datalist></div>
+      <div class="field"><label for="lmKey">Model key</label><input id="lmKey" value="${v('key')}" placeholder="${src === 'baseten' ? 'baseten-<id>' : src === 'local' ? 'local-qwen3-4b' : 'my-model'}" spellcheck="false" autocomplete="off"><span class="help">The name the call pickers show; not one from application.properties.</span></div>
+      <details class="llm-adv"${src === 'custom' ? ' open' : ''}><summary>Request settings</summary>
+        <div class="form-grid">
+          <div class="field"><label for="lmProv">Provider type</label><select id="lmProv">${['', 'openai_compatible', 'azure'].map(p =>
+            `<option value="${p}"${(f.provider_type || '') === p ? ' selected' : ''}>${p || '(platform default)'}</option>`).join('')}</select></div>
+          <div class="field"><label for="lmKeyEnv">API key variable</label><input id="lmKeyEnv" value="${v('api_key_env')}" placeholder="${src === 'local' ? 'empty: the platform sends its shared key' : 'BASETEN_API_KEY'}" spellcheck="false"><span class="help">Name of an env var / .env entry of ai-agent-system. The key itself never leaves the platform.</span></div>
+          <div class="field"><label for="lmTimeout">Timeout (s)</label><input id="lmTimeout" type="number" min="1" value="${v('timeout_seconds')}"></div>
+          <div class="field"><label for="lmMax">Max completion tokens</label><input id="lmMax" type="number" min="1" value="${v('max_completion_tokens')}"></div>
+          <div class="field"><label for="lmTemp">Temperature</label><input id="lmTemp" type="number" step="0.05" min="0" max="2" value="${v('temperature')}"></div>
+          <div class="field"><label for="lmEffort">Reasoning effort</label><select id="lmEffort">${LLM_EFFORTS.map(e =>
+            `<option value="${e}"${(f.reasoning_effort || '') === e ? ' selected' : ''}>${e || '(none)'}</option>`).join('')}</select></div>
+          <div class="field"><label>Options</label>
+            <label class="check"><input type="checkbox" id="lmFold"${f.fold_system_messages ? ' checked' : ''}> fold system messages (Qwen-style chat templates take one)</label>
+            <label class="check"><input type="checkbox" id="lmNoTemp"${f.ignore_temperature ? ' checked' : ''}> don't send temperature</label>
+            <label class="check"><input type="checkbox" id="lmNoThink"${f.disable_thinking_mode ? ' checked' : ''}> disable thinking mode (Qwen3)</label></div>
+          <div class="field wide"><label for="lmExtra">Extra request body (JSON object)</label><textarea id="lmExtra" rows="3" style="min-height:60px" spellcheck="false" placeholder='{"chat_template_kwargs": {"enable_thinking": false}}'>${v('extra_body')}</textarea></div>
+        </div></details>
     </div>
-    <div class="actions-row"><button class="btn primary" type="button" id="lmSave">Save model</button>
+    <div class="actions-row"><button class="btn primary" type="button" id="lmSave">Check and save</button>
+      <button class="navbtn" type="button" id="lmTest">Check only</button>
       <button class="navbtn" type="button" id="lmClear">Clear form</button>
-      <span class="muted" style="font-size:12.5px;white-space:pre-wrap" id="lmStatus" aria-live="polite"></span></div>`;
+      <span class="llm-result" id="lmStatus" aria-live="polite"></span></div>`;
 }
 
 function llmFormValue() {
-  const val = id => document.getElementById(id).value.trim();
+  const el = id => document.getElementById(id);
+  const val = id => (el(id)?.value || '').trim();
   const num = id => val(id) === '' ? null : Number(val(id));
-  const chk = id => document.getElementById(id).checked;
+  const chk = id => !!el(id)?.checked;
+  const btId = el('lmBtId') ? llmBasetenId(val('lmBtId')) : '';
   return {
-    key: val('lmKey'),
+    key: val('lmKey'), btId,
     body: {
-      model_name: val('lmName') || null, base_url: val('lmUrl') || null, provider_type: val('lmProv') || null,
+      model_name: val('lmName') || null, base_url: el('lmBtId') ? (btId ? llmBasetenUrl(btId) : null) : (val('lmUrl') || null),
+      provider_type: val('lmProv') || null,
       api_key_env: val('lmKeyEnv') || null, timeout_seconds: num('lmTimeout'), max_completion_tokens: num('lmMax'),
       temperature: num('lmTemp'), reasoning_effort: val('lmEffort') || null, fold_system_messages: chk('lmFold'),
       ignore_temperature: chk('lmNoTemp'), disable_thinking_mode: chk('lmNoThink'), extra_body: val('lmExtra') || null,
     },
   };
+}
+
+/* The source a saved model belongs to, for its Edit / Copy form. */
+function llmSourceOf(m) {
+  if (llmIsBaseten(m)) return 'baseten';
+  try { if (m.base_url && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(m.base_url).hostname)) return 'local'; } catch (_) { /* not a URL */ }
+  return 'custom';
+}
+
+/* A key for a new model from what the form says, when none was typed. */
+function llmSuggestKey(src, btId, name) {
+  const short = (name || '').split('/').pop().toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '');
+  return src === 'baseten' ? (btId ? `baseten-${btId}` : '') : short ? `local-${short}` : '';
 }
 
 function llmRunningHTML(d) {
@@ -352,7 +448,7 @@ function llmPageHTML(d) {
     <div class="page-head"><h2>LLM calls</h2>
       <div class="llm-sub">Choose which model each LLM call of the local AI Agent Platform uses. A change applies to the call's next request, with no restart, and stays across platform restarts.</div></div>
     <div class="chips llm-kpis" id="llmKpis">${llmKpisHTML(d)}</div>
-    ${d.local === false ? `<div class="notice llm-notice">${ICONS.lock}<span>You can pick a model for any call here. Adding, editing or removing a model (its endpoint and key) is only possible in the viewer opened at localhost.</span></div>` : ''}
+    ${d.local === false ? `<div class="notice llm-notice">${ICONS.lock}<span>You can pick a model for any call and add a Baseten model here. A model on any other endpoint (a local server, …) and removing models are only possible in the viewer opened at localhost.</span></div>` : ''}
     ${o.ai_platform ? '<div class="notice warn llm-notice">The platform sends LLM calls through the AI Platform: per-call models are ignored until it calls OpenAI directly.</div>' : ''}
     <div id="llmRunning">${llmRunningHTML(d)}</div>
     <div class="seg llm-tabs" role="tablist" aria-label="LLM calls sections" id="llmTabs">${llmTabsHTML(d)}</div>
@@ -366,10 +462,10 @@ function llmPageHTML(d) {
       <div id="llmMods">${llmModulesHTML(d)}</div>`)}
 
     ${llmPanel('models', `
-      <div class="llm-models" id="llmModels">${llmModelsHTML(d)}</div>
-      ${d.local === false
-        ? `<div class="card llm-lock">${ICONS.lock}<span>New models are added in the viewer opened at localhost on the host that runs it.</span></div>`
-        : `<div class="card" id="llmFormCard"><h3 class="step-h"><span class="step-n">+</span><span id="llmFormTitle">Add a model</span></h3><div id="llmForm">${llmFormHTML(d)}</div></div>`}`)}
+      <div class="llm-models-bar"><span>Every model is checked with one real request, the way the platform sends it (tool included); only those that answer show in the call pickers. Checks repeat every 12 h, or when a model changes.</span>
+        <button class="navbtn" type="button" id="llmRecheckAll">Check all again</button></div>
+      <div id="llmModels">${llmModelsHTML(d)}</div>
+      <div class="card" id="llmFormCard"><h3 class="step-h"><span class="step-n">+</span><span id="llmFormTitle">Add a model</span></h3><div id="llmForm">${llmFormHTML(d)}</div></div>`)}
 
     ${llmPanel('recent', `<div class="card table-card">
       <div class="list-meta"><span class="count">Recent calls</span><span class="hint">newest first, refreshed every 4 s</span>
@@ -402,7 +498,7 @@ function llmRefreshParts(d) {
   set('llmHistory', llmHistoryHTML(d));
   set('llmRunning', llmRunningHTML(d));
   const o = d.overview;
-  for (const [id, n] of [['models', o.models.length], ['recent', o.recent.length], ['tests', d.jobs.length]]) {
+  for (const [id, n] of [['models', o.models.filter(llmOk).length], ['recent', o.recent.length], ['tests', d.jobs.length]]) {
     const el = document.querySelector(`#llm-tab-${id} .seg-n`); if (el) el.textContent = n;
   }
   for (const [id, n] of [['all', o.calls.length], ['set', o.calls.filter(c => c.runtime_model).length], ['used', o.calls.filter(c => c.count).length]]) {
@@ -430,8 +526,10 @@ function llmShowTab(id) {
   history.replaceState(null, '', id === 'calls' ? '#/llm' : `#/llm?tab=${id}`);
 }
 
-function llmFillForm(entry, title) {
-  llmState.editing = entry;
+function llmFillForm(entry, title, source) {
+  llmState.source = source || (entry ? llmSourceOf(entry) : (llmState.data.local === false ? 'baseten' : llmState.source));
+  llmState.editing = entry || { ...LLM_SOURCE_DEFAULTS[llmState.source] };
+  llmState.names = [];
   llmShowTab('models');
   document.getElementById('llmForm').innerHTML = llmFormHTML(llmState.data);
   document.getElementById('llmFormTitle').textContent = title;
@@ -459,10 +557,12 @@ async function renderLlmCalls() {
   const tab = new URLSearchParams(location.hash.split('?')[1] || '').get('tab');
   llmState.tab = LLM_TABS.some(([t]) => t === tab) ? tab : 'calls';
   llmState.data = d;
-  llmState.editing = null;
+  llmState.source = 'baseten';
+  llmState.editing = { ...LLM_SOURCE_DEFAULTS.baseten };
+  llmState.names = [];
   setView(llmPageHTML(d));
   const page = document.getElementById('llmPage');
-  const note = (id, msg) => { const el = document.getElementById(id); if (el) el.textContent = msg; };
+  const setResult = (msg, kind) => { const el = document.getElementById('lmStatus'); if (el) { el.textContent = msg; el.className = 'llm-result' + (kind ? ' ' + kind : ''); } };
 
   const setCall = async (call, model) => llmApi('PUT', `/api/llm-calls/calls/${encodeURIComponent(call)}`, { model });
 
@@ -543,25 +643,62 @@ async function renderLlmCalls() {
         await llmApi('DELETE', `/api/llm-calls/models/${encodeURIComponent(t.dataset.llmDel)}`);
         await llmReload(seq);
       } catch (e) { alert(e.message); }
+    } else if (t.dataset.llmRecheck || t.id === 'llmRecheckAll') {
+      t.disabled = true;
+      try {
+        await llmApi('POST', '/api/llm-calls/check', t.dataset.llmRecheck ? { key: t.dataset.llmRecheck } : {});
+        await llmReload(seq);
+      } catch (e) { alert(e.message); t.disabled = false; }
+    } else if (t.dataset.llmSrc) {
+      // keep what was typed that still makes sense; take the new source's settings for the rest
+      const cur = llmFormValue();
+      llmFillForm({ ...LLM_SOURCE_DEFAULTS[t.dataset.llmSrc], key: cur.key, model_name: cur.body.model_name }, document.getElementById('llmFormTitle').textContent, t.dataset.llmSrc);
     } else if (t.id === 'lmClear') {
       llmFillForm(null, 'Add a model');
-    } else if (t.id === 'lmSave') {
-      const { key, body } = llmFormValue();
-      if (!key) { note('lmStatus', '⚠ a model key is required'); return; }
-      if (body.extra_body) {
-        try { if (typeof JSON.parse(body.extra_body) !== 'object' || Array.isArray(JSON.parse(body.extra_body))) throw new Error(); }
-        catch (_) { note('lmStatus', '⚠ extra request body must be a JSON object'); return; }
-      }
+    } else if (t.id === 'lmFind') {
+      const { btId, body } = llmFormValue();
+      if (document.getElementById('lmBtId') && !btId) { setResult('⚠ enter the Baseten model ID first', 'bad'); return; }
+      if (!body.base_url) { setResult('⚠ enter the base URL first', 'bad'); return; }
       t.disabled = true;
-      note('lmStatus', 'saving…');
+      setResult('asking the endpoint for its models…');
       try {
-        await llmApi('PUT', `/api/llm-calls/models/${encodeURIComponent(key)}`, body);
-        await llmReload(seq);
-        llmFillForm(null, 'Add a model');
-        note('lmStatus', `saved ${key} — pick it for a call under Call models`);
+        const r = await llmApi('POST', '/api/llm-calls/models/discover', btId ? { baseten_id: btId } : body);
+        llmState.names = r.models;
+        document.getElementById('lmNames').innerHTML = r.models.map(n => `<option value="${esc(n)}">`).join('');
+        const name = document.getElementById('lmName');
+        if (!name.value && r.models.length) name.value = r.models[0];
+        const key = document.getElementById('lmKey');
+        if (!key.value) key.value = llmSuggestKey(llmState.source, btId, name.value);
+        setResult(r.models.length ? `serves ${r.models.join(', ')}` : 'the endpoint lists no model; type the name it expects', r.models.length ? 'ok' : '');
+      } catch (e) { setResult('⚠ ' + e.message, 'bad'); }
+      finally { t.disabled = false; }
+    } else if (t.id === 'lmSave' || t.id === 'lmTest') {
+      const { key: typed, btId, body } = llmFormValue();
+      const key = typed || llmSuggestKey(llmState.source, btId, body.model_name);
+      if (!body.base_url && llmState.source !== 'custom') { setResult(`⚠ ${btId === '' && document.getElementById('lmBtId') ? 'the Baseten model ID' : 'the base URL'} is required`, 'bad'); return; }
+      if (!key) { setResult('⚠ a model key is required', 'bad'); return; }
+      if (body.extra_body) {
+        try { const x = JSON.parse(body.extra_body); if (!x || typeof x !== 'object' || Array.isArray(x)) throw new Error(); }
+        catch (_) { setResult('⚠ extra request body must be a JSON object', 'bad'); return; }
+      }
+      document.getElementById('lmKey').value = key;
+      const btns = ['lmSave', 'lmTest'].map(id => document.getElementById(id));
+      btns.forEach(b => { b.disabled = true; });
+      setResult(`sending ${key} one request…`);
+      try {
+        if (t.id === 'lmTest') {
+          const r = await llmApi('POST', '/api/llm-calls/models/test', { key, ...body });
+          setResult(r.ok ? `✓ ${key} answered in ${llmMs(r.ms)}${r.tool_call ? ' with a tool call' : ' in text (no tool call)'}${r.answered_by ? ` · model ${r.answered_by}` : ''}`
+            : `✗ ${r.error}`, r.ok ? 'ok' : 'bad');
+        } else {
+          const r = await llmApi('PUT', `/api/llm-calls/models/${encodeURIComponent(key)}`, body);
+          await llmReload(seq);
+          llmFillForm(null, 'Add a model');
+          setResult(`✓ saved ${key} (answered in ${llmMs(r.check.ms)}) — pick it for a call under Call models`, 'ok');
+        }
       } catch (e) {
-        note('lmStatus', '⚠ ' + e.message);
-      } finally { t.disabled = false; }
+        setResult('⚠ ' + e.message, 'bad');
+      } finally { btns.forEach(b => { if (b) b.disabled = false; }); }
     } else if (t.id === 'llmClearRecent') {
       try { await llmApi('DELETE', '/api/llm-calls/recent'); await llmReload(seq); } catch (e) { alert(e.message); }
     }
