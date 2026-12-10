@@ -9,7 +9,9 @@ Quarkus module's .env). Every request is forwarded to --upstream unchanged in co
 back as it arrives, and written as one JSON file per call to
 <out>/<YYYYMMDD>/<HHMMSS.mmm>-<id>.json with the request body (the prompt), the response (for a
 streamed call, the content, tool calls, finish reason and usage rebuilt from the SSE chunks),
-time to first byte and total latency. The viewer matches the files to a trial by time.
+time to first byte and total latency. ai-agent-system names each call's conversation in x-va-interaction-id /
+x-va-session-id headers (recorded as interaction_id / session_id, not passed on), which the viewer files calls under
+their trial by; calls without them are matched to a trial by time.
 
 The API key passes through from the caller's request (api-key or Authorization: Bearer) and is
 never written. A path that is not already Azure-shaped (/openai/...) — what the OpenAI Java SDK
@@ -37,6 +39,9 @@ from aiohttp import (ClientOSError, ClientSession, ClientTimeout, ServerDisconne
                      TraceConfig, web)
 
 PASS_HEADERS = ("content-type", "accept", "user-agent", "openai-beta")
+# ai-agent-system names the conversation a call belongs to (OfficialOpenAiInvokerImpl.tagConversation): recorded, so the
+# viewer files each call under its trial when several conversations run at once; never passed on
+CONVERSATION_HEADERS = {"x-va-interaction-id": "interaction_id", "x-va-session-id": "session_id"}
 # sent by the viewer's LLM calls page when it checks that a model answers: forwarded like any call, never recorded
 NO_RECORD_HEADER = "x-llm-proxy-no-record"
 
@@ -216,6 +221,7 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
         record = {"id": uuid.uuid4().hex[:12], "started_at": started, "method": request.method,
                   "path": urlsplit(via[0]).path if via else request.path,
                   **({"upstream": via[1]} if via else {}),
+                  **{key: request.headers[h] for h, key in CONVERSATION_HEADERS.items() if request.headers.get(h)},
                   "deployment": (body or {}).get("model") if isinstance(body, dict) else None,
                   "stream": bool(isinstance(body, dict) and body.get("stream")),
                   "request": body if body is not None else raw_body.decode("utf-8", "replace")[:20000]}

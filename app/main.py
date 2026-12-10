@@ -542,6 +542,8 @@ def api_live(path: str = Query(...)):
         starts = [e["t"] - e["rel"] for e in a["events"] if e.get("rel") is not None]
         window_end = time.time() if a["status"] == "running" else (a["events"][-1]["t"] + 5 if a["events"] else None)
         llm = _llm_calls_between(min(starts) - 2, window_end) if starts and window_end else []
+        if a["conversation_id"]:  # calls the platform tagged with another conversation belong to a parallel trial
+            llm = [c for c in llm if c.get("interaction_id") in (None, a["conversation_id"])]
         attempts.append({**a, "tool_calls": calls or [], "llm_calls": llm, "tool_log_source": "mcp" if calls is not None else None,
                          "has_files": (sdir / "conversation.json").exists()})
     return {"live": True, "pid": proc["pid"], "log": proc["log"], "stage": parsed["stage"],
@@ -2141,6 +2143,7 @@ def _llm_summary(rec: dict, day: str) -> dict:
         "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
         "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
         "routed": _router_brief_for(rec),
+        "interaction_id": rec.get("interaction_id"),
     }
 
 
@@ -2300,7 +2303,18 @@ def _trial_window(sdir: Path, conversation: Any, meta: dict) -> tuple[float | No
         start = min(stamps) - 30
     dur = meta.get("total_duration_ms")
     end = start + dur / 1000 if start is not None and isinstance(dur, (int, float)) else (max(stamps) if stamps else None)
-    return (start - 2 if start is not None else None), (end + 5 if end is not None else None)
+    return (start - _LLM_PAD_BEFORE if start is not None else None), (end + _LLM_PAD_AFTER if end is not None else None)
+
+
+_LLM_PAD_BEFORE, _LLM_PAD_AFTER = 2, 5  # seconds a trial's LLM call window reaches past its own run
+
+
+def _trial_conversation_id(sdir: Path) -> str | None:
+    """The trial's conversation as the platform knows it (talk-bench's platform_ids.json): ai-agent-system tags each
+    LLM call with it (x-va-interaction-id, recorded by tools/llm_proxy.py as interaction_id). None for other agents."""
+    ids = _load_json(sdir / "platform_ids.json")
+    conv = ids.get("conversation_id") if isinstance(ids, dict) else None
+    return conv if isinstance(conv, str) and conv else None
 
 
 # A finished trial keeps its own copy of those calls in <trial>/llm_calls.json, so they stay with it
@@ -2329,13 +2343,19 @@ def _snapshot_llm_calls(sdir: Path) -> int | None:
     saved = _load_json(path)
     if isinstance(saved, dict) and saved.get("window") == window:
         return len(saved.get("calls") or [])
+    conv = _trial_conversation_id(sdir)
     recs = _llm_records_between(*own)
+    if conv:  # a call the platform tagged with another conversation is another trial's, whenever it ran
+        recs = [(day, rec) for day, rec in recs if rec.get("interaction_id") in (None, conv)]
     cut = own[1]
-    if recs:  # the window's padding reaches into the next trial's: its calls stop where that one starts
+    if any(not conv or rec.get("interaction_id") != conv for _, rec in recs):
+        # Calls that name no conversation: the window's tail padding reaches into the next trial's, so the ones in
+        # it stop where that one starts. Only the padding: a sibling running in parallel starts inside the trial.
         later = [w[0] for sib in _scenario_dirs(sdir.parent) if sib != sdir
                  for w in [_finished_trial_window(sib)] if w and own[0] < w[0] < own[1]]
         cut = min(later, default=own[1])
-        recs = [(day, rec) for day, rec in recs if rec["started_at"] < cut]
+        recs = [(day, rec) for day, rec in recs if (conv and rec.get("interaction_id") == conv)
+                or rec["started_at"] < cut or rec["started_at"] <= own[1] - _LLM_PAD_AFTER]
     if recs:
         _write_json(path, {"source": "tools/llm_proxy.py via the runs viewer", "window": window,
                            "until": round(cut, 3), "calls": [dict(rec, day=day) for day, rec in recs]})
@@ -2352,19 +2372,121 @@ def _snapshot_run_llm_calls(run_dir: Path) -> None:
             pass
 
 
-def _trial_llm_calls(sdir: Path, path: str) -> list[dict]:
-    """The trial's saved calls (written now if missing); the proxy's folder while it is still running."""
+def _trial_llm_calls(sdir: Path, path: str) -> tuple[list[dict], int]:
+    """The trial's saved calls (written now if missing); the proxy's folder while it is still running. Calls of other
+    trials that ran at the same time are left out (_own_llm_records): the calls, and how many were left out."""
     try:
         _snapshot_llm_calls(sdir)
     except OSError:
         pass
     saved = _load_json(sdir / LLM_CALLS_FILE)
     if isinstance(saved, dict) and isinstance(saved.get("calls"), list):
-        return [dict(_llm_summary(rec, rec.get("day") or ""), path=path)
-                for rec in saved["calls"] if isinstance(rec, dict)]
-    meta = _load_json(sdir / "run_meta.json")
-    return _llm_calls_between(*_trial_window(sdir, _load_json(sdir / "conversation.json"),
-                                             meta if isinstance(meta, dict) else {}))
+        recs = [(rec.get("day") or "", rec) for rec in saved["calls"] if isinstance(rec, dict)]
+        extra = {"path": path}
+    else:
+        meta = _load_json(sdir / "run_meta.json")
+        recs = _llm_records_between(*_trial_window(sdir, _load_json(sdir / "conversation.json"),
+                                                   meta if isinstance(meta, dict) else {}))
+        extra = {}
+    own = _own_llm_records(sdir, recs)
+    return [dict(_llm_summary(rec, day), **extra) for day, rec in own], len(recs) - len(own)
+
+
+# Calls recorded before ai-agent-system tagged them with their conversation (see _trial_conversation_id) name no
+# conversation, so a trial's time window also holds the calls
+# of trials running at the same time (parallel trials, runs started side by side). ai-agent-system prompts carry the
+# conversation as "[FROM to TO] text" messages, the texts records.json logs, so a call is the trial's when most of
+# those messages are in its records.json and no other trial running at that moment has more of them. Most, not all:
+# a prompt's text can differ from the logged one (an ASR segment logged joined with the next one, a call the platform
+# gave up on). Calls without such messages (other services, a prompt with no history) are kept: nothing tells them apart.
+_LLM_HISTORY_RE = re.compile(r"\A\[[^\[\]\n]+? to [^\[\]\n]+?\]\s*(.*)\Z", re.S)
+
+
+def _norm_text(s: str) -> str:
+    return " ".join(s.lower().split())
+
+
+def _llm_history(rec: dict) -> list[str]:
+    req = rec.get("request") if isinstance(rec.get("request"), dict) else {}
+    out = []
+    for m in req.get("messages") or []:
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant"):
+            h = _LLM_HISTORY_RE.match(_llm_text(m.get("content")).strip())
+            if h and h.group(1).strip():
+                out.append(_norm_text(h.group(1)))
+    return out
+
+
+@lru_cache(maxsize=256)
+def _records_texts_at(path: str, mtime_ns: int) -> frozenset[str]:
+    recs = _load_json(Path(path))
+    return frozenset(_norm_text(m["msg"]) for r in recs if isinstance(r, dict) for m in [r.get("message")]
+                     if isinstance(m, dict) and isinstance(m.get("msg"), str) and m["msg"].strip()) if isinstance(recs, list) else frozenset()
+
+
+def _records_texts(sdir: Path) -> frozenset[str] | None:
+    """The message texts of the trial's records.json, None without one (not a Talkdesk run, or still running)."""
+    try:
+        mtime = (sdir / "records.json").stat().st_mtime_ns
+    except OSError:
+        return None
+    return _records_texts_at(str(sdir / "records.json"), mtime)
+
+
+@lru_cache(maxsize=8192)
+def _trial_window_at(sdir: str, mtime_ns: int) -> tuple[float, float] | None:
+    return _finished_trial_window(Path(sdir))
+
+
+def _trials_running_between(sdir: Path, start: float, end: float) -> list[tuple[float, float, frozenset[str]]]:
+    """(window, records.json texts) of every other finished trial, in any run of the data dir, whose window overlaps."""
+    out = []
+    for run_dir in DATA_DIR.iterdir() if DATA_DIR.is_dir() else []:
+        if not run_dir.is_dir() or run_dir.name.startswith("."):
+            continue
+        ts = TS_RE.search(run_dir.name)
+        if ts and datetime.strptime(ts.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp() > end:
+            continue  # started after the last call
+        try:
+            if (run_dir / "results.json").stat().st_mtime < start:
+                continue  # finished before the first call (results.json is written last; a later rewrite only scans more)
+        except OSError:
+            pass  # still running
+        for sib in _scenario_dirs(run_dir):
+            try:
+                window = _trial_window_at(str(sib), (sib / "run_meta.json").stat().st_mtime_ns) if sib != sdir else None
+            except OSError:
+                continue
+            texts = _records_texts(sib) if window and window[0] <= end and window[1] >= start else None
+            if texts:
+                out.append((window[0], window[1], texts))
+    return out
+
+
+def _own_llm_records(sdir: Path, recs: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """The trial's own calls among recs. A call the platform tagged with its conversation (interaction_id) is filed
+    by that id; the texts below decide only for calls without one (recorded before the platform tagged them)."""
+    conv = _trial_conversation_id(sdir)
+    if conv:
+        recs = [(day, rec) for day, rec in recs if rec.get("interaction_id") in (None, conv)]
+    untagged = [(day, rec) for day, rec in recs if not (conv and rec.get("interaction_id") == conv)]
+    own = _records_texts(sdir)
+    times = [rec["started_at"] for _, rec in untagged if isinstance(rec.get("started_at"), (int, float))]
+    if not own or not times:
+        return recs
+    others = _trials_running_between(sdir, min(times), max(times))
+    kept = []
+    for day, rec in recs:
+        if conv and rec.get("interaction_id") == conv:
+            kept.append((day, rec))
+            continue
+        history, at = _llm_history(rec), rec.get("started_at")
+        mine = sum(t in own for t in history)
+        theirs = max((sum(t in texts for t in history) for start, end, texts in others
+                      if isinstance(at, (int, float)) and start <= at <= end), default=0)
+        if not history or (mine * 2 > len(history) and mine >= theirs):
+            kept.append((day, rec))
+    return kept
 
 
 @app.get("/api/llm_call")
@@ -2410,6 +2532,7 @@ def api_scenario(path: str = Query(...)):
     transcript = _records_transcript(_load_json(sdir / "records.json"), tool_log)
     action_checks = _action_checks(scenario, tool_log)
     config = (session_result or {}).pop("_config", None)
+    llm_calls, llm_calls_hidden = _trial_llm_calls(sdir, path)
     return {
         "path": path,
         "scenario": scenario,
@@ -2422,7 +2545,8 @@ def api_scenario(path: str = Query(...)):
                                 _as_dict(_as_dict(session_result).get("task_completion")).get("db_semantic_checks")),
         "transcript": transcript,
         "attack": _scenario_attack(sdir, meta.get("end_reason") or _as_dict(scenario_summary).get("end_reason")),
-        "llm_calls": _trial_llm_calls(sdir, path),
+        "llm_calls": llm_calls,
+        "llm_calls_hidden": llm_calls_hidden,
         "run_meta": meta,
         "scenario_summary": scenario_summary,
         "session_result": session_result,

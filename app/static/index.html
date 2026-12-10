@@ -4440,8 +4440,9 @@ async function renderScenario(path) {
       </div>` : ''}
       ${d.transcript?.some(x => x.kind === 'note') ? `<label class="hop-toggle tr-main" title="records.json 里 Agent 内部各部分（DISPATCH、COORDINATOR、ACTION_AGENT、RESPOND…）之间的转交与回复">
         <input type="checkbox" id="hopToggle"${hopsOn ? ' checked' : ''}> 内部流转</label>` : ''}
-      ${d.llm_calls?.length ? `<label class="hop-toggle tr-main" title="本地 LLM 代理记录的每次模型调用：prompt、时延、token">
-        <input type="checkbox" id="llmToggle"${llmOn ? ' checked' : ''}> LLM 调用 (${d.llm_calls.length})</label>` : ''}
+      ${d.llm_calls?.length ? `<label class="hop-toggle tr-main" title="本地 LLM 代理记录的每次模型调用：prompt、时延、token${d.llm_calls_hidden
+        ? `。另有 ${d.llm_calls_hidden} 次调用发生在这个 trial 运行期间，但对话内容属于同时运行的其他 trial，已隐藏` : ''}">
+        <input type="checkbox" id="llmToggle"${llmOn ? ' checked' : ''}> LLM 调用 (${d.llm_calls.length}${d.llm_calls_hidden ? ` · 隐藏 ${d.llm_calls_hidden} 次其他 trial 的` : ''})</label>` : ''}
       ${turnCount ? `<span class="muted tr-main" id="trStatus" style="font-size:12px" aria-live="polite"></span>
       <button class="navbtn tr-main" id="trBtn" type="button">中文翻译</button>` : ''}
     </div>
