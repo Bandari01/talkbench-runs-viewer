@@ -37,6 +37,8 @@ from aiohttp import (ClientOSError, ClientSession, ClientTimeout, ServerDisconne
                      TraceConfig, web)
 
 PASS_HEADERS = ("content-type", "accept", "user-agent", "openai-beta")
+# sent by the viewer's LLM calls page when it checks that a model answers: forwarded like any call, never recorded
+NO_RECORD_HEADER = "x-llm-proxy-no-record"
 
 
 VIA_PREFIX = "/via/"
@@ -155,6 +157,28 @@ def _check_caller(request, record: dict) -> None:
         raise ConnectionResetError("caller disconnected while waiting out a 429")
 
 
+async def _while_caller_waits(request, aw, record: dict, stage: str):
+    """Await aw, but give up as soon as the caller hangs up.
+
+    aiohttp (>= 3.9) keeps running a handler after its client disconnects, so without this a call the
+    platform already abandoned (its own timeout is 35 s) would keep its --max-inflight slot until the
+    upstream answers or the 600 s session timeout hits. On 2026-12-10 two hung Baseten calls held both
+    slots that way for 10 minutes and every gpt-5.6-luna call queued behind them, so no voice session
+    got a greeting."""
+    task = asyncio.ensure_future(aw)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=0.5)
+            if done:
+                return task.result()
+            if request.transport is None or request.transport.is_closing():
+                record["abandoned"] = stage
+                raise ConnectionResetError(f"caller disconnected while {stage}")
+    finally:
+        if not task.done():
+            task.cancel()
+
+
 def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 120.0,
              rate_limit_wait_s: float = 30.0, max_inflight: int = 0) -> web.Application:
     upstream = upstream.rstrip("/")
@@ -202,8 +226,12 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
             # gpt-5.6-luna in ai-agent-system) counts from when it sent the call, and a call held past it is abandoned
             # and sent again. Better to hand the caller a 429 in time, which its client retries after retry-after.
             deadline = started + rate_limit_wait_s
-            if gate is not None:
-                await gate.acquire()  # released once Azure accepts the call (any status but 429)
+            # The gate guards the Azure deployment's quota only: a model on its own endpoint (/via/) neither shares
+            # that quota nor may hold Azure calls hostage when it hangs.
+            held = gate if gate is not None and not via else None
+            if held is not None:
+                # released once Azure accepts the call (any status but 429)
+                await _while_caller_waits(request, held.acquire(), record, "queued for an Azure slot")
                 queued = time.time() - started
                 if queued >= 0.05:
                     record["queued_ms"] = round(queued * 1000, 1)
@@ -213,8 +241,11 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
                     for attempt in (1, 2):
                         trace.clear()
                         try:
-                            up = await request.app["http"].request(request.method, url, data=raw_body or None,
-                                                                   headers=headers, trace_request_ctx=trace)
+                            up = await _while_caller_waits(
+                                request,
+                                request.app["http"].request(request.method, url, data=raw_body or None,
+                                                            headers=headers, trace_request_ctx=trace),
+                                record, "waiting for the upstream to answer")
                             break
                         except (ServerDisconnectedError, ClientOSError) as e:
                             # Azure closed a pooled connection we thought was alive; nothing was answered, so send it once more.
@@ -240,8 +271,8 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
                     print(f"{datetime.now():%H:%M:%S} 429 {record['deployment']}: retrying in {pause:.1f}s ({message})", flush=True)
                     await asyncio.sleep(pause)
             finally:
-                if gate is not None:
-                    gate.release()
+                if held is not None:
+                    held.release()
             record["conn_reused"], record["connect_ms"] = trace.get("conn_reused"), trace.get("connect_ms")
             async with up:  # releases the connection back to the pool
                 record["status"] = up.status
@@ -270,7 +301,8 @@ def make_app(upstream: str, out: Path, api_version: str, keepalive_s: float = 12
             if resp_out is None:
                 resp_out = web.json_response({"error": {"message": record["error"], "type": "proxy_error"}}, status=502)
         ended = time.time()
-        if request.method != "POST":  # health checks and port probes (GET /) are not LLM calls
+        if request.method != "POST" or request.headers.get(NO_RECORD_HEADER):
+            # health checks, port probes (GET /) and the viewer's model checks are not the platform's LLM calls
             return resp_out
         record.update(first_byte_at=first_byte, ended_at=ended, latency_ms=round((ended - started) * 1000, 1),
                       ttfb_ms=round((first_byte - started) * 1000, 1) if first_byte else None)
