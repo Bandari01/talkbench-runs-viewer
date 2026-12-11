@@ -923,9 +923,47 @@
   .actions-row .navbtn { padding-block: 6px; }  /* 32px, the height of the .btn beside it */
   .notice { font-size: 12.5px; padding: 9px 12px; margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--fg-soft); }
   .notice.warn { border-color: rgba(245, 158, 11, .5); background: rgba(245, 158, 11, .09); }
-  .local-plat .notice { margin-top: 0; line-height: 1.55; }
-  .local-plat .notice > div + div { margin-top: 3px; }
-  .local-plat .navbtn { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
+  /* the local platform's checks: one row of chips (details in their tooltips); a check that needs something adds a line */
+  #quickFields[data-kind="talkdesk-local"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }  /* the full-width checks row would otherwise keep 4 narrow tracks */
+  .lp-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .lp-checks { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
+  .lp-chip { display: inline-flex; align-items: center; max-width: 100%; min-height: 26px; padding: 3px 10px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface); font-size: 12px; line-height: 18px; color: var(--fg-soft); overflow-wrap: anywhere; }
+  .lp-chip .status-dot { flex: none; }
+  .lp-chip .mono { font-size: 11.5px; }
+  .lp-chip svg { width: 13px; height: 13px; margin-right: 5px; color: var(--fail); }
+  .lp-chip .status-dot { width: 7px; height: 7px; }
+  .lp-when { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .lp-recheck { flex: none; }
+  .lp-recheck.navbtn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; }
+  .lp-recheck svg { width: 14px; height: 14px; }
+  .lp-fixes { display: grid; gap: 6px; margin-top: 8px; }
+  .lp-fix { padding: 7px 10px 7px 12px; border-left: 3px solid var(--faint); border-radius: 6px; background: var(--surface-2); font-size: 12.5px; line-height: 1.55; color: var(--fg-soft); }
+  .lp-fix.error { border-left-color: var(--fail); background: var(--fail-bg); }
+  .lp-fix:not(.error):not(.done) { border-left-color: var(--warn); background: var(--warn-bg); }
+  .lp-fix .navbtn { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
+  @media (max-width: 640px) {
+    #quickFields[data-kind="talkdesk-local"] { grid-template-columns: minmax(0, 1fr); }
+    .lp-checks { flex-basis: 100%; }  /* the chips get the whole width; "checked … ⟳" goes under them */
+    .lp-when { margin-left: auto; }
+  }
+  /* above Start: the models the local platform's LLM calls will use */
+  .llm-sum { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); font-size: 12.5px; }
+  .llm-sum-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .llm-sum-head svg { width: 15px; height: 15px; color: var(--muted); }
+  .llm-sum-head b { font-size: 13px; font-weight: 600; }
+  .llm-sum-head .navbtn { margin-left: auto; padding: 2px 10px; font-size: 12px; }
+  .llm-sum-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 18px; margin-top: 10px; }
+  .llm-sum-k { color: var(--muted); white-space: nowrap; }
+  .llm-sum-v { color: var(--fg); overflow-wrap: anywhere; }
+  .llm-sum-v .mono { font-size: 12px; }
+  .llm-sum-v.set .mono { font-weight: 600; }
+  .llm-sum-v .badge { margin-left: 6px; font-size: 11px; }
+  .llm-sum-note { margin-top: 8px; color: var(--muted); }
+  .llm-sum-note.err { color: var(--fail); }
+  @media (max-width: 640px) {
+    .llm-sum-rows { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+    .llm-sum-k { margin-top: 6px; }
+  }
   .notice code, .cmdline { font-family: var(--mono); }
   .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--faint); vertical-align: middle; }
   .status-dot.running { background: var(--link); animation: pulse 1.2s ease-in-out infinite; }
@@ -5602,7 +5640,8 @@ const testState = {
   catalogKey: '',
   picked: new Set(),   // scenario ids chosen for --scenario-ids (empty = the whole split)
   azure: { status: 'idle', data: null, error: '' },  // /api/test/azure_models, for the cascaded agent's LLM picker
-  local: { status: 'idle', data: null, error: '', mcpStarting: null },  // /api/test/local_platform, for a Talkdesk agent on the local platform
+  local: { status: 'idle', data: null, error: '', mcpStarting: null },
+  llm: { status: 'idle', data: null, error: '' },  // /api/llm-calls: the local platform's per-call models, shown above Start  // /api/test/local_platform, for a Talkdesk agent on the local platform
   schedules: [],       // /api/test/schedules: tests waiting for their start time
   editingSchedule: null,  // id of the schedule the editor and schedule form were filled from
   resumable: [],       // /api/test/resumable: runs (checkouts, and the archive's from this page) with scenarios left for --resume
@@ -5685,8 +5724,8 @@ async function parseAgentYamlNow() {
   try {
     const r = await postJSON('/api/test/parse_config', { text });
     const mod = moduleModality(r.agent.module), extra = Object.keys(r.extra_blocks || {});
-    settle(r.agent, 'help', `Agent <b>${esc(r.agent.name)}</b> · <span class="mono">${esc(r.agent.module)}</span>`
-      + (mod ? ` · ${mod} agent` : '') + (r.agent.mcp ? ' · tools via MCP' : '')
+    settle(r.agent, 'help', `<span title="${esc(r.agent.module)}">Agent <b>${esc(r.agent.name)}</b></span>`
+      + (mod ? ` · ${mod}` : '') + (r.agent.mcp ? ' · tools via MCP' : '')
       + (extra.length ? ` · also sets ${esc(extra.join(', '))}` : '')
       + (r.project ? ` · runs in <b>${esc(r.project.name)}</b>` : ''), r.project || null);
   } catch (e) {
@@ -5822,19 +5861,18 @@ function renderQuickFields() {
     box.innerHTML = (c?.local ? '<div class="field wide local-plat" id="localPlat" aria-live="polite"></div>' : '')
       + (c?.fields || []).map(key => { const f = QUICK_FIELDS[key]; return c?.local && key === 'agent_system_id' ? `
       <div class="field">
-        <label for="quick-${key}">Local agent system — <span class="mono">${f.path}</span></label>
-        <div class="paste-row"><select id="quick-${key}" data-quick-key="${key}" data-local-system></select>
-          <button class="navbtn" type="button" data-local-refresh title="Ask the local platform again">Recheck</button></div>
+        <label for="quick-${key}" title="${f.path} in the YAML">Agent system</label>
+        <select id="quick-${key}" data-quick-key="${key}" data-local-system></select>
         <span class="help" id="quickHelp-${key}"></span>
       </div>` : f.azure ? `
       <div class="field">
-        <label for="quick-${key}">${f.label} — <span class="mono">${f.path}</span></label>
+        <label for="quick-${key}" title="${f.path} in the YAML">${f.label}</label>
         <div class="paste-row"><select id="quick-${key}" data-quick-key="${key}"></select>
           <button class="navbtn" type="button" data-azure-refresh title="List and try the Azure deployments again">Recheck</button></div>
         <span class="help" id="quickHelp-${key}"></span>
       </div>` : `
       <div class="field">
-        <label for="quick-${key}">${f.label} — <span class="mono">${f.path}</span></label>
+        <label for="quick-${key}" title="${f.path} in the YAML">${f.label}</label>
         <div class="paste-row"><input id="quick-${key}" data-quick-key="${key}" spellcheck="false" autocomplete="off">
           <button class="navbtn" type="button" data-quick-paste="${key}" title="Paste from the clipboard">Paste</button></div>
       </div>`; }).join('');
@@ -5844,6 +5882,7 @@ function renderQuickFields() {
   const toggle = document.getElementById('yamlToggle');
   toggle.textContent = testState.showYaml ? 'Hide YAML' : 'Edit full YAML';
   if (c?.local) renderLocalStatus();
+  renderLlmSummary(c);
   for (const key of c?.fields || []) {
     const input = document.getElementById(`quick-${key}`);
     if (QUICK_FIELDS[key].azure) { renderAzureSelect(input, yamlValue(el.value, key)); continue; }
@@ -5928,6 +5967,61 @@ async function loadLocalPlatform(refresh = false) {
     lp.error = e.message;
   }
   renderQuickFields();
+  if (refresh) loadLlmSummary();  // a recheck asks for the models again too
+}
+
+/* Which model each of the local platform's LLM calls will use in this run (the LLM calls page's
+   settings), shown above Start for an agent on the local platform: the coordinator, every call set
+   to its own model there, and the default the rest falls back to. */
+async function loadLlmSummary() {
+  const st = testState.llm;
+  if (st.status === 'loading') return;
+  st.status = 'loading';
+  renderLlmSummary();
+  try {
+    const r = await fetch('/api/llm-calls?recent=0'), body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail ? apiDetail(body) : `HTTP ${r.status}`);
+    st.data = body.overview;
+    st.status = 'ok';
+  } catch (e) {
+    st.status = 'err';
+    st.error = e.message;
+  }
+  renderLlmSummary();
+}
+
+const llmCallLabel = n => { const t = String(n).replace(/^ai_agent_/, '').replace(/_prompt$/, '').replace(/_/g, ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
+
+function renderLlmSummary(c = compactAgent(document.getElementById('agentYaml')?.value || '')) {
+  const box = document.getElementById('llmSummary');
+  if (!box) return;
+  box.hidden = !c?.local;
+  if (!c?.local) return;
+  const st = testState.llm, o = st.data;
+  if (st.status === 'idle') { loadLlmSummary(); return; }
+  const head = `<div class="llm-sum-head">${ICONS.sparkle}<b>LLM calls</b><span class="muted">what the local platform will use in this run</span>
+    <a class="navbtn" href="#/llm" title="Pick a model per call on the LLM calls page">Change…</a></div>`;
+  if (!o) {
+    box.innerHTML = head + `<div class="llm-sum-note${st.status === 'err' ? ' err' : ''}">${st.status === 'err' ? `Couldn't read the LLM call settings: ${esc(st.error)}` : 'Reading the LLM call settings…'}</div>`;
+    return;
+  }
+  const models = Object.fromEntries((o.models || []).map(m => [m.key, m]));
+  const modelHTML = key => {
+    const m = models[key], real = m?.model_name && m.model_name !== key ? m.model_name : '';
+    return `<span class="mono">${esc(key)}</span>${real ? ` <span class="muted">· ${esc(real)}</span>` : ''}`;
+  };
+  const sys = (testState.local.data?.agent_systems || []).find(x => x.id === yamlValue(document.getElementById('agentYaml').value, 'agent_system_id'));
+  const calls = o.calls || [], set = calls.filter(x => x.source !== 'default' && x.model);
+  const rows = [];
+  const coord = calls.find(x => x.prompt_name === 'ai_agent_coordinator_prompt');
+  if (coord && !set.includes(coord)) {
+    rows.push([llmCallLabel(coord.prompt_name), `agent system's model${sys?.model ? ` <span class="mono">${esc(sys.model)}</span>` : ''}`
+      + (coord.last_model ? ` <span class="muted">· last ran ${esc(coord.last_model)}</span>` : ''), 'agent']);
+  }
+  for (const x of set) rows.push([llmCallLabel(x.prompt_name), modelHTML(x.model), x.source === 'config' ? 'config file' : 'set on the page']);
+  const rest = calls.length - set.length - (coord && !set.includes(coord) ? 1 : 0);
+  rows.push([`${rest} other call${rest === 1 ? '' : 's'}`, `default ${modelHTML(o.default_model)} <span class="muted">· agent turns use the agent system's model</span>`, 'default']);
+  box.innerHTML = head + `<div class="llm-sum-rows">${rows.map(([k, v, tag]) => `<div class="llm-sum-k">${esc(k)}</div><div class="llm-sum-v${tag === 'set on the page' || tag === 'config file' ? ' set' : ''}">${v}${tag === 'set on the page' || tag === 'config file' ? ` <span class="badge">${esc(tag)}</span>` : ''}</div>`).join('')}</div>`;
 }
 
 function renderLocalSelect(select, current) {
@@ -5946,14 +6040,16 @@ function renderLocalSelect(select, current) {
   if (select.dataset.html !== html) { select.innerHTML = html; select.dataset.html = html; }
   select.value = isHole(current) ? '' : current;
   select.disabled = lp.status === 'loading';
-  document.querySelector('[data-local-refresh]').disabled = lp.status === 'loading';
+  const recheck = document.querySelector('[data-local-refresh]');
+  if (recheck) recheck.disabled = lp.status === 'loading';
   if (help) {
     const x = systems.find(x => x.id === current);
+    help.title = x ? `agent_system_id ${x.id}${x.model ? ` · model ${x.model}` : ''}` : '';
     help.style.color = lp.status === 'err' || lp.data?.error ? 'var(--fail)' : '';
     help.textContent = lp.status === 'loading' ? 'Asking the local platform…'
       : lp.status === 'err' ? `Couldn't ask the viewer: ${lp.error}`
       : lp.data?.error ? lp.data.error
-      : x ? `${x.id}${x.description ? ' — ' + x.description : ''}`
+      : x ? (x.description || x.id)
       : `${systems.length} agent system${systems.length === 1 ? '' : 's'} on ${lp.data?.api || 'the local platform'}`;
   }
 }
@@ -5962,44 +6058,56 @@ function renderLocalStatus() {
   const box = document.getElementById('localPlat');
   if (!box) return;
   const lp = testState.local, d = lp.data;
-  if (!d) { box.innerHTML = `<div class="notice">${lp.status === 'err' ? '⚠ ' + esc(lp.error) : 'Checking the local AI Agent Platform…'}</div>`; return; }
-  const dot = ok => `<span class="status-dot ${ok === true ? 'done' : ok === false ? 'error' : ''}"></span>`;
-  const rows = [];
-  rows.push(`${dot(d.up)}Platform <span class="mono">${esc(d.api)}</span> — ${d.up ? `up (${d.health_ms} ms)`
-    : `not answering. Start it in <span class="mono">~/GitHub/ai-agent-system</span>: <code>mvn compile quarkus:dev -pl virtual-agent-fulfillment-server-quarkus</code>`}`);
-  const t = d.token || {};
-  const until = t.exp ? fmtBJ(t.exp * 1000, 16) : '';
-  rows.push(`${dot(t.exists && !t.expired ? true : t.renewable ? null : false)}Auth — local JWT <span class="mono">${esc(t.file || '')}</span>`
-    + (!t.exists ? ' not found: sign one with make_jwt.py, or set VIEWER_LOCAL_AGENT_TOKEN_FILE in the viewer .env'
-      : `, account <span class="mono">${esc(t.aid || '?')}</span>, ${t.expired ? '<b>expired</b>' : 'valid'}${until ? ` ${t.expired ? 'at' : 'until'} ${esc(until)}` : ''}`
-        + (t.renewable ? (t.expiring ? ' — a new one is signed when the test starts' : '') + ' <button class="navbtn" type="button" data-local-renew>Sign a new one</button>' : ''))
-    + (t.aid && yamlValue(document.getElementById('agentYaml').value, 'account_id') && yamlValue(document.getElementById('agentYaml').value, 'account_id') !== t.aid
-      ? ` <span style="color:var(--fail)">≠ the YAML's account_id</span>` : ''));
-  rows.push(`${dot(d.proxy?.up)}LLM proxy <span class="mono">${esc(d.proxy?.url || '')}</span> — ${d.proxy?.up
-    ? 'listening: the platform\'s model calls are recorded per trial (if its OPENAI_API_BASE points here)'
-    : 'not listening: the run works, but its trials get no LLM calls card. Start <code>uv run --script tools/llm_proxy.py --upstream https://&lt;resource&gt;.openai.azure.com --port 8399</code>'}`);
+  if (!d) { box.innerHTML = `<div class="lp-bar"><div class="lp-checks"><span class="lp-chip">${lp.status === 'err' ? `${ICONS.x}${esc(lp.error)}` : 'Checking the local AI Agent Platform…'}</span></div></div>`; return; }
+  // each check: a short chip (its full text in the tooltip), and a line below only when it needs something
+  const checks = [];
+  const add = (ok, label, title, fix = '') => checks.push({ ok, label, title, fix });
+  const host = u => { try { return new URL(u).host; } catch { return u || ''; } };
+  add(d.up, `Platform <span class="mono">${esc(host(d.api))}</span>${d.up ? ` · ${d.health_ms} ms` : ''}`, `${d.api} — ${d.up ? 'up' : 'not answering'}`,
+    d.up ? '' : `Platform not answering. Start it in <span class="mono">~/GitHub/ai-agent-system</span>: <code>mvn compile quarkus:dev -pl virtual-agent-fulfillment-server-quarkus</code>`);
+  const t = d.token || {}, until = t.exp ? fmtBJ(t.exp * 1000, 16) : '';
+  const yamlAid = yamlValue(document.getElementById('agentYaml').value, 'account_id');
+  const aidOff = t.aid && yamlAid && yamlAid !== t.aid;
+  const renew = t.renewable ? ' <button class="navbtn" type="button" data-local-renew>Sign a new one</button>' : '';
+  add(!t.exists || t.expired || aidOff ? false : t.expiring ? null : true,
+    `JWT${t.exists && !t.expired && until ? ` · until ${esc(until.slice(5))}` : t.expired ? ' · expired' : !t.exists ? ' · missing' : ''}`,
+    `local JWT ${t.file || ''}${t.aid ? ` · account ${t.aid}` : ''}${until ? ` · ${t.expired ? 'expired at' : 'valid until'} ${until}` : ''}`,
+    !t.exists ? 'No local JWT: sign one with make_jwt.py, or set VIEWER_LOCAL_AGENT_TOKEN_FILE in the viewer .env.' + renew
+      : t.expired ? `The local JWT expired at ${esc(until)}.${renew}`
+      : aidOff ? `The JWT's account <span class="mono">${esc(t.aid)}</span> ≠ the YAML's account_id <span class="mono">${esc(yamlAid)}</span>.`
+      : t.expiring ? `The local JWT runs out at ${esc(until)} — a new one is signed when the test starts.${renew}` : '');
+  add(d.proxy?.up, `LLM proxy <span class="mono">${esc(host(d.proxy?.url))}</span>`,
+    `${d.proxy?.url || ''} — ${d.proxy?.up ? "listening: the platform's model calls are recorded per trial" : 'not listening'}`,
+    d.proxy?.up ? '' : `LLM proxy not listening: the run works, but its trials get no LLM calls card. Start <code>uv run --script tools/llm_proxy.py --upstream https://&lt;resource&gt;.openai.azure.com --port 8399</code>`);
   const mcpUrl = yamlValue(document.getElementById('agentYaml').value, 'server_url').replace(/\/+$/, '');
   const m = (d.mcp || []).find(x => x.url === mcpUrl);
   const domain = document.getElementById('sDomain')?.value, source = document.getElementById('sSource')?.value;
-  if (!mcpUrl || isHole(mcpUrl)) rows.push(`${dot(false)}MCP server — not set in the YAML`);
-  else if (m && m.local === false) rows.push(`${dot(null)}MCP server <span class="mono">${esc(mcpUrl)}</span> — not on this Mac, not checked`);
+  if (!mcpUrl || isHole(mcpUrl)) add(false, 'MCP · not set', '', 'No MCP server in the YAML: fill in the MCP server field.');
+  else if (m && m.local === false) add(null, `MCP <span class="mono">${esc(host(mcpUrl))}</span>`, `${mcpUrl} — not on this machine, not checked`);
   else if (m?.ok) {
     const off = m.domain && domain && (m.domain !== domain || (m.source && m.source !== source));
-    rows.push(`${dot(!off)}MCP server <span class="mono">${esc(mcpUrl)}</span> — serving <span class="mono">${esc(m.name || '?')}</span>`
-      + (off ? ` <span style="color:var(--fail)">but the test is ${esc(source)} / ${esc(domain)}</span>`
-        + ` <button class="navbtn" type="button" data-local-use-domain="${esc(m.source || source)}|${esc(m.domain)}">Test ${esc(m.domain)}</button>` : ''));
+    add(!off, `MCP <span class="mono">${esc(host(mcpUrl))}</span> · ${esc(m.domain || m.name || '?')}`, `${mcpUrl} — serving ${m.name || '?'}`,
+      off ? `The MCP server serves <span class="mono">${esc(m.domain)}</span>, but the test is ${esc(source)} / ${esc(domain)}.`
+        + ` <button class="navbtn" type="button" data-local-use-domain="${esc(m.source || source)}|${esc(m.domain)}">Test ${esc(m.domain)}</button>` : '');
   } else {
     const port = (() => { try { return Number(new URL(mcpUrl).port) || null; } catch { return null; } })();
     const starting = lp.mcpStarting && lp.mcpStarting.url === mcpUrl;
-    rows.push(`${dot(false)}MCP server <span class="mono">${esc(mcpUrl)}</span> — ${starting ? 'starting…' : `not answering${m?.error ? ` (${esc(m.error)})` : ''}`}`
-      + (!starting && port && domain ? ` <button class="navbtn" type="button" data-local-mcp-start="${port}">Start it: ${esc(source)} / ${esc(domain)} on :${port}</button>` : ''));
+    add(starting ? null : false, `MCP <span class="mono">${esc(host(mcpUrl))}</span> · ${starting ? 'starting…' : 'down'}`, mcpUrl,
+      starting ? '' : `MCP server <span class="mono">${esc(mcpUrl)}</span> not answering${m?.error ? ` (${esc(m.error)})` : ''}.`
+        + (port && domain ? ` <button class="navbtn" type="button" data-local-mcp-start="${port}">Start it: ${esc(source)} / ${esc(domain)} on :${port}</button>` : ''));
   }
   const sys = (d.agent_systems || []).find(x => x.id === yamlValue(document.getElementById('agentYaml').value, 'agent_system_id'));
-  if (sys && sys.mcp_urls.length && mcpUrl && !sys.mcp_urls.includes(mcpUrl)) {
-    rows.push(`${dot(false)}<span style="color:var(--fail)">${esc(sys.name)}'s tools call ${sys.mcp_urls.map(u => `<span class="mono">${esc(u)}</span>`).join(', ')}, not the YAML's MCP server</span>`);
-  }
-  box.innerHTML = `<div class="notice local-rows">${rows.map(r => `<div>${r}</div>`).join('')}
-    <div class="muted" style="margin-top:4px">Checked ${new Date(d.checked_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · the test runs in talk-bench-talkdesk with the viewer's local JWT</div></div>`;
+  const sysOff = sys && sys.mcp_urls.length && mcpUrl && !sys.mcp_urls.includes(mcpUrl)
+    ? `${esc(sys.name)}'s tools call ${sys.mcp_urls.map(u => `<span class="mono">${esc(u)}</span>`).join(', ')}, not the YAML's MCP server.` : '';
+  const cls = ok => ok === true ? 'done' : ok === false ? 'error' : '';
+  const fixes = checks.filter(c => c.fix).map(c => `<div class="lp-fix ${cls(c.ok)}">${c.fix}</div>`).join('')
+    + (sysOff ? `<div class="lp-fix error">${sysOff}</div>` : '');
+  const at = new Date(d.checked_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  box.innerHTML = `<div class="lp-bar">
+      <div class="lp-checks">${checks.map(c => `<span class="lp-chip" title="${esc(c.title)}"><span class="status-dot ${cls(c.ok)}"></span><span>${c.label}</span></span>`).join('')}</div>
+      <span class="lp-when" title="The test runs in talk-bench-talkdesk with the viewer's local JWT">checked ${esc(at)}</span>
+      <button class="navbtn icon-only lp-recheck" type="button" data-local-refresh title="Check the local platform again" aria-label="Check the local platform again">${ICONS.resume}</button>
+    </div>${fixes ? `<div class="lp-fixes">${fixes}</div>` : ''}`;
 }
 
 // a local agent system picked: its id, the token's account, and the MCP server its tools call
@@ -6014,7 +6122,6 @@ function pickLocalSystem(id) {
   }
   if (text !== el.value) { el.value = text; parseAgentYaml(); }
   renderQuickFields();
-  if (x) setAgentStatus(`local agent system “${x.name}” picked${x.mcp_urls.length === 1 ? ` · MCP server ${x.mcp_urls[0]}` : ''}`);
   loadLocalPlatform();  // probe the MCP server it now names
 }
 
@@ -6363,7 +6470,6 @@ function applyPreset(id) {
   if (!p) return;
   fillAgentYaml(p.yaml, id);
   renderAgentSource();
-  setAgentStatus(`preset “${p.label}” loaded`);
 }
 
 async function prefillFromRun(runPath) {
@@ -6879,6 +6985,7 @@ async function renderTest(params) {
   <div class="card">
     <h3 class="step-h" style="margin:0"><span class="step-n">2</span>Scenarios</h3>
     ${settingsFormHTML(project)}
+    <div class="llm-sum" id="llmSummary" hidden aria-live="polite"></div>
     <div class="actions-row">
       <button class="btn primary" type="button" id="startTestBtn"${project ? '' : ' disabled'}>${ICONS.play}Start test</button>
       <button class="btn" type="button" id="schedToggle"${project ? '' : ' disabled'} title="Run this test on a schedule instead">${ICONS.clock}Schedule…</button>
