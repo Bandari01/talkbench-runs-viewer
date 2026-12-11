@@ -271,6 +271,14 @@
   .llm-call .llm-out { white-space: pre-wrap; }
   .llm-call details > summary { cursor: pointer; color: var(--muted); }
   .llm-msg { margin: 8px 0; }
+  /* an opened call: the answer first and plain to read, the long prompt folded under it */
+  .llm-resp { margin: 8px 0 12px; }
+  .llm-resp h4 { margin: 0 0 4px; font-size: 13px; }
+  .llm-resp pre { margin: 4px 0 0; padding: 10px 12px; background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-left: 3px solid var(--accent, #7c6cf0); border-radius: 6px; white-space: pre-wrap; word-break: break-word; max-height: 480px; overflow: auto; font-size: 13px; line-height: 1.5; }
+  .llm-resp .who { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-top: 6px; }
+  .llm-call details.llm-fold { margin: 6px 0; }
+  .llm-call details.llm-fold > summary { font-weight: 600; padding: 2px 0; }
+  .llm-call details.llm-fold[open] > summary { margin-bottom: 4px; }
   .llm-msg .who { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .llm-msg pre { margin: 2px 0 0; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 6px; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; font-size: 12px; }
   .llm-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin: 10px 0; }  /* all eight in one row beside the panel */
@@ -2320,7 +2328,7 @@ function llmCallHTML(c, tsHTML) {
         ${c.retried ? '<span class="badge warn" title="Azure had closed the pooled connection; the proxy sent the request again">retried</span>' : ''}
         ${c.status && c.status !== 200 ? `<span class="badge fail">HTTP ${c.status}</span>` : ''}</div>
       <div class="llm-out">${llmOutputHTML(c)}</div>
-      <details class="llm-detail"><summary>prompt (${c.messages} messages${c.tools ? `, ${c.tools} tools` : ''}) &amp; response</summary>
+      <details class="llm-detail"><summary>response · prompt (${c.messages} messages${c.tools ? `, ${c.tools} tools` : ''})</summary>
         <div class="llm-body muted">Loading…</div></details>
     </div>`;
 }
@@ -2339,6 +2347,16 @@ function llmPromptHTML(req, paramsLabel = 'request parameters') {
     ${jsonPreview(paramsLabel, params)}`;
 }
 
+// A tool call as name(args), with JSON arguments indented so they can be read.
+function llmToolCallPre(name, args) {
+  let a = args ?? '';
+  try { a = JSON.stringify(typeof a === 'string' ? JSON.parse(a) : a, null, 2); } catch { a = String(a); }
+  return `<pre><b>${esc(name || '?')}</b>(${esc(a)})</pre>`;
+}
+
+const llmPromptSummary = (req, what = 'Prompt') =>
+  `${what} (${(req.messages || []).length} messages${req.tools?.length ? `, ${req.tools.length} tools` : ''})`;
+
 // What the router sent the other model and the raw answer it got (see routedOutputHTML).
 function llmRoutedHTML(rt) {
   const req = rt.request && typeof rt.request === 'object' ? rt.request : {};
@@ -2346,14 +2364,14 @@ function llmRoutedHTML(rt) {
   const err = typeof resp === 'string' ? resp : resp?.error ? (resp.error.message || JSON.stringify(resp.error)) : null;
   const out = [msg.content && `<pre>${esc(msg.content)}</pre>`,
     msg.reasoning && `<div class="who">reasoning</div><pre>${esc(msg.reasoning)}</pre>`,
-    ...(msg.tool_calls || []).map(tc => `<pre>${esc(`${tc.function?.name}(${tc.function?.arguments ?? ''})`)}</pre>`)].filter(Boolean).join('');
+    ...(msg.tool_calls || []).map(tc => llmToolCallPre(tc.function?.name, tc.function?.arguments))].filter(Boolean).join('');
   const how = ROUTED_HOW[rt.how];
   return `
     <div class="muted">router 记录 <span class="mono">${esc(rt.file)}</span> · HTTP ${esc(rt.status ?? '?')} · 模型用时 ${rt.seconds != null ? fmtMs(rt.seconds * 1000) : '—'}${how ? ` · ${esc(how[0])}：${esc(how[1])}` : ''}</div>
-    <h4>SLM 实际收到的 prompt <span class="muted">（router 改写后，${(req.messages || []).length} messages）</span></h4>
-    ${llmPromptHTML(req, 'request parameters sent to the SLM')}
-    <h4>SLM 原始响应${choice.finish_reason ? ` <span class="muted">(${esc(choice.finish_reason)})</span>` : ''}</h4>
-    ${err ? `<div class="err">${esc(err)}</div>` : ''}${out || `<p class="muted">No output${msg.content === '' ? '（content 为空字符串，也没有 tool_calls）' : ''}</p>`}
+    <div class="llm-resp"><h4>SLM 原始响应${choice.finish_reason ? ` <span class="muted">(${esc(choice.finish_reason)})</span>` : ''}</h4>
+      ${err ? `<div class="err">${esc(err)}</div>` : ''}${out || `<p class="muted">No output${msg.content === '' ? '（content 为空字符串，也没有 tool_calls）' : ''}</p>`}</div>
+    <details class="llm-fold"><summary>SLM 实际收到的 prompt <span class="muted">（router 改写后，${(req.messages || []).length} messages）</span></summary>
+      ${llmPromptHTML(req, 'request parameters sent to the SLM')}</details>
     ${resp?.usage ? jsonPreview('usage', resp.usage) : ''}${resp && typeof resp === 'object' ? jsonPreview('raw response', resp) : ''}`;
 }
 
@@ -2362,19 +2380,17 @@ function llmRecordHTML(r) {
   const resp = r.response || {};
   const out = typeof resp === 'object'
     ? [resp.content && `<pre>${esc(resp.content)}</pre>`,
-       ...(resp.tool_calls || []).map(tc => `<pre>${esc(`${tc.name}(${tc.arguments ?? ''})`)}</pre>`)].filter(Boolean).join('')
+       ...(resp.tool_calls || []).map(tc => llmToolCallPre(tc.name, tc.arguments))].filter(Boolean).join('')
     : `<pre>${esc(resp)}</pre>`;
   const head = `<div class="muted">sent ${new Date(r.started_at * 1000).toLocaleTimeString()} · first byte ${fmtMs(r.ttfb_ms)} · done ${fmtMs(r.latency_ms)}${r.stream ? ' · streamed' : ''}</div>`;
-  const platformResp = `${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}${out || '<p class="muted">No output</p>'}
-    ${resp.usage ? jsonPreview('usage', resp.usage) : ''}`;
+  const respHTML = title => `<div class="llm-resp"><h4>${title}${resp.finish_reason ? ` <span class="muted">(${esc(resp.finish_reason)})</span>` : ''}</h4>
+    ${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}${out || '<p class="muted">No output</p>'}</div>`;
+  const usage = resp.usage ? jsonPreview('usage', resp.usage) : '';
+  const promptFold = `<details class="llm-fold"><summary>${esc(llmPromptSummary(req))}</summary>${llmPromptHTML(req)}</details>`;
   if (r.routed) return `${head}${llmRoutedHTML(r.routed)}
-    <details><summary>平台发出的原始请求（router 改写前，${(req.messages || []).length} messages）和平台收到的响应</summary>
-      <h4>Prompt</h4>${llmPromptHTML(req)}
-      <h4>平台收到的响应${resp.finish_reason ? ` <span class="muted">(${esc(resp.finish_reason)})</span>` : ''}</h4>${platformResp}</details>`;
-  return `${head}
-    <h4>Prompt</h4>${llmPromptHTML(req)}
-    <h4>Response${resp.finish_reason ? ` <span class="muted">(${esc(resp.finish_reason)})</span>` : ''}</h4>
-    ${platformResp}`;
+    <details class="llm-fold"><summary>平台发出的原始请求（router 改写前，${(req.messages || []).length} messages）和平台收到的响应</summary>
+      ${respHTML('平台收到的响应')}${usage}${promptFold}</details>`;
+  return `${head}${respHTML('Response')}${promptFold}${usage}`;
 }
 
 // one listener for every timeline: fill a call's details the first time they open
