@@ -930,9 +930,22 @@
   .cmdline { font-size: 12px; color: var(--fg-soft); background: var(--surface-2); border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; user-select: all; white-space: pre-wrap; }
   tr.tr-selected td { background: var(--surface-2); }
   tr.tr-selected td:first-child { box-shadow: inset 2px 0 0 var(--fg); }
-  .job-actions { display: flex; gap: 4px; flex-wrap: wrap; }
-  .job-actions .navbtn { padding: 3px 9px; font-size: 12px; }  /* keeps its shadow, so .navbtn:focus-visible still shows */
+  .job-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .job-actions .navbtn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; font-size: 12px; line-height: 1; }  /* keeps its shadow, so .navbtn:focus-visible still shows */
+  .job-actions .navbtn svg { width: 13px; height: 13px; flex: none; opacity: .7; }
+  .job-actions .navbtn.on { background: var(--surface-3); border-color: var(--border); }
+  .job-actions .navbtn.on svg { opacity: 1; }
+  .job-actions .navbtn.icon-only { width: 26px; padding: 0; justify-content: center; }
+  .job-actions .navbtn.icon-only svg { width: 15px; height: 15px; opacity: .8; }
+  .job-actions .navbtn.icon-only::after { content: none; }
+  #jobsTable .job-actions { flex-wrap: nowrap; justify-content: flex-end; }
   .job-actions :is([data-job-del], [data-sched-del]):hover { color: var(--fail); border-color: var(--fail-border); background: var(--fail-bg); }
+  .menu-pop button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: 5px; background: none; color: var(--fg); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
+  .menu-pop button svg { width: 14px; height: 14px; flex: none; color: var(--muted); }
+  .menu-pop button:hover, .menu-pop button:focus-visible { background: var(--surface-2); }
+  .menu-pop button.danger, .menu-pop button.danger svg { color: var(--fail); }
+  .menu-pop button.danger:hover { background: var(--fail-bg); }
+  .menu-pop button + button.danger { margin-top: 4px; box-shadow: 0 -1px 0 var(--border-soft); border-radius: 0 0 5px 5px; }
   #jobsTable, #schedTable { min-width: 760px; }
   .jobs-wrap { overflow-x: auto; }
   .jobs-wrap th { position: static; }  /* sticky inside a scroll container would float mid-table */
@@ -1219,6 +1232,9 @@ const ICONS = {
   lock: svgIcon('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
   gear: svgIcon('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'),
   server: svgIcon('<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/>'),
+  more: svgIcon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
+  external: svgIcon('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
+  stop: svgIcon('<rect x="6" y="6" width="12" height="12" rx="1.5"/>'),
   trash: svgIcon('<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>'),
 };
 let RUNS = null;
@@ -6208,16 +6224,23 @@ function jobResultHTML(j) {
 function jobRowHTML(j, resumable) {
   const running = jobActive(j), ids = jobScenarioIds(j);
   const prog = j.progress?.total ? `${j.progress.done}/${j.progress.total}` : j.progress?.done ? String(j.progress.done) : '—';
-  const actions = [
-    `<button class="navbtn" type="button" data-job-log="${j.id}">Log</button>`,
-    running ? `<button class="navbtn" type="button" data-job-cancel="${j.id}"${j.status === 'queued' ? ' data-queued="1" title="Take it out of the queue"' : ''}>${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>` : '',
-    j.run_path ? `<a class="navbtn" href="#/run/${encodeURIComponent(j.run_path)}">Open run</a>` : '',
-    j.run_dir && !j.in_archive && (running || !j.run_path) ? `<button class="navbtn" type="button" data-job-sync="${j.id}" title="Copy the run directory into this archive now">${j.run_path ? 'Sync now' : 'Import'}</button>` : '',
+  const logOpen = testState.selected === j.id;
+  // optional buttons first, so Log, Open run and ⋯ line up down the column
+  const visible = [
+    running ? `<button class="navbtn danger" type="button" data-job-cancel="${j.id}"${j.status === 'queued' ? ' data-queued="1" title="Take it out of the queue"' : ''}>${ICONS.stop}${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>` : '',
     resumable.has(j.id) ? `<button class="navbtn" type="button" data-job-resume="${j.id}" title="talk-bench run --resume: ${
-      j.status === 'done' ? `run the ${j.errored} errored scenario${j.errored === 1 ? '' : 's'} again` : 'redo unfinished scenarios'}">Resume</button>` : '',
-    `<button class="navbtn" type="button" data-job-again="${j.id}" title="Load this agent.yaml and these settings into the editor">Run again…</button>`,
-    !running ? `<button class="navbtn" type="button" data-job-del="${j.id}" title="Remove from this list (the run itself is kept)" aria-label="Remove">×</button>` : '',
+      j.status === 'done' ? `run the ${j.errored} errored scenario${j.errored === 1 ? '' : 's'} again` : 'redo unfinished scenarios'}">${ICONS.resume}Resume</button>` : '',
+    `<button class="navbtn${logOpen ? ' on' : ''}" type="button" data-job-log="${j.id}" aria-pressed="${logOpen}" title="${logOpen ? 'Showing its log below' : 'Show its log below'}">${ICONS.list}Log</button>`,
+    j.run_path ? `<a class="navbtn" href="#/run/${encodeURIComponent(j.run_path)}">${ICONS.external}Open run</a>` : '',
   ].filter(Boolean).join('');
+  const more = [
+    `<button type="button" data-job-again="${j.id}">${ICONS.play}Run again… <span class="muted">· same agent.yaml and settings</span></button>`,
+    j.run_dir && !j.in_archive && (running || !j.run_path) ? `<button type="button" data-job-sync="${j.id}">${ICONS.swap}${j.run_path ? 'Sync now' : 'Import'} <span class="muted">· copy the run into the archive</span></button>` : '',
+    !running ? `<button type="button" class="danger" data-job-del="${j.id}">${ICONS.trash}Remove from list <span class="muted">· the run is kept</span></button>` : '',
+  ].filter(Boolean).join('');
+  const actions = visible + `<details class="menu row-menu" data-job="${j.id}"${testState.openMenu === String(j.id) ? ' open' : ''}>
+      <summary class="navbtn icon-only" aria-label="More actions" title="More actions">${ICONS.more}</summary>
+      <div class="menu-pop">${more}</div></details>`;
   return `
   <tr class="${testState.selected === j.id ? 'tr-selected' : ''}">
     <td class="nowrap">${jobStatusHTML(j)}</td>
@@ -6252,6 +6275,7 @@ function renderJobRows() {
     seen.add(j.run_dir);
     if (!jobActive(j) && (j.status !== 'done' || j.errored)) resumable.add(j.id);
   }
+  testState.openMenu = rows.querySelector('details.row-menu[open]')?.dataset.job || null;
   rows.innerHTML = (testState.showAllJobs ? testState.jobs : collapsed).map(j => jobRowHTML(j, resumable)).join('');
   document.getElementById('jobsMoreWrap').hidden = !hidden;
   const more = document.getElementById('jobsMore');
@@ -7663,7 +7687,7 @@ const SKELETON = `<div class="skel-wrap">
 // a <details class="menu"> closes when you pick an item, click elsewhere or press Esc
 document.addEventListener('click', e => {
   document.querySelectorAll('details.menu[open]').forEach(m => {
-    if (!m.contains(e.target) || e.target.closest('.menu-pop a')) m.open = false;
+    if (!m.contains(e.target) || e.target.closest('.menu-pop :is(a, button)')) m.open = false;
   });
 });
 // opens toward the side with room: right-aligned to its button, or left-aligned when that would leave the screen
@@ -7671,8 +7695,21 @@ document.addEventListener('toggle', e => {
   const m = e.target;
   if (!m.matches?.('details.menu') || !m.open) return;
   const pop = m.querySelector('.menu-pop');
-  pop.style.left = pop.style.right = '';
-  if (pop.getBoundingClientRect().left < 8) { pop.style.right = 'auto'; pop.style.left = '0'; }
+  pop.style.left = pop.style.right = pop.style.top = pop.style.position = '';
+  if (m.closest('.table-wrap')) {  // the table's scroll box would clip it
+    const r = m.querySelector('summary').getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    const below = r.bottom + 4 + h <= innerHeight - 8;
+    Object.assign(pop.style, {
+      position: 'fixed', right: 'auto',
+      left: Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px',
+      top: (below ? r.bottom + 4 : Math.max(8, r.top - 4 - h)) + 'px',
+    });
+  } else if (pop.getBoundingClientRect().left < 8) { pop.style.right = 'auto'; pop.style.left = '0'; }
+}, true);
+// a menu fixed to the viewport would float off its row: scrolling closes it
+addEventListener('scroll', e => {
+  if (e.target.closest?.('.menu-pop')) return;
+  document.querySelectorAll('.table-wrap details.menu[open]').forEach(m => { m.open = false; });
 }, true);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') document.querySelectorAll('details.menu[open]').forEach(m => { m.open = false; m.querySelector('summary').focus(); });
