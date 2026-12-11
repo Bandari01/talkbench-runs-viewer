@@ -273,9 +273,11 @@
   .llm-msg { margin: 8px 0; }
   .llm-msg .who { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .llm-msg pre { margin: 2px 0 0; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 6px; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; font-size: 12px; }
-  .llm-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin: 10px 0; }
+  .llm-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin: 10px 0; }  /* all eight in one row beside the panel */
   .llm-table td, .llm-table th { font-size: 12.5px; padding: 4px 8px; text-align: left; white-space: nowrap; }
-  .llm-table td.llm-t { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+  .llm-table { width: 100%; }  /* no scroll container here: a sticky header inside one floats mid-table (phones get the global .table-wrap scroll) */
+  .llm-table td.llm-t { max-width: 0; overflow: hidden; text-overflow: ellipsis; }  /* max-width 0 + a % width: these columns take what is left and cut, instead of pushing the table wider */
+  .llm-table .llm-m { width: 24%; } .llm-table .llm-a { width: 24%; } .llm-table .llm-o { width: 32%; }
   .llm-table tr[data-llm] { cursor: pointer; }
   .llm-table tr[data-llm]:hover { background: var(--surface-2); }
   h2 .badge { line-height: 18px; }  /* the scenario PASS / FAIL pill: h2's 1.3 would shrink it below the 18px of every other badge */
@@ -2265,6 +2267,18 @@ function llmModelHTML(c) {
     + (r.endpoint ? ` <span class="muted mono" title="router 发往的 endpoint">@ ${esc(r.endpoint)}</span>` : '');
 }
 
+// Plain-text forms of the Model and Output cells, for the tooltip when the table cuts them.
+function llmModelText(c) {
+  const r = c.routed;
+  if (r) return (r.model || '?') + (r.endpoint ? ' @ ' + r.endpoint : '');
+  const got = c.resp_model, swapped = got && c.deployment && !c.upstream && !got.toLowerCase().startsWith(c.deployment.toLowerCase());
+  return (swapped ? `${got} (asked ${c.deployment})` : c.deployment || '?') + (c.upstream ? ' @ ' + c.upstream : '');
+}
+function llmOutputText(c) {
+  const t = c.routed || c;
+  return [c.error && 'error: ' + c.error, t.tool_calls?.length && '→ ' + t.tool_calls.join(', '), t.content].filter(Boolean).join(' · ');
+}
+
 function routedOutputHTML(c) {
   const r = c.routed, parts = [];
   if (c.error) parts.push(`<span class="badge warn" title="${esc(c.error)}">平台已断开，没收到这个结果</span>`);
@@ -2399,13 +2413,13 @@ function llmCardHTML(calls, t0) {
     <div class="muted" style="font-size:12.5px">Every request the agent platform sent to the model while this trial ran, recorded by the local LLM proxy (matched by time). Click a row to open its prompt in the transcript.</div>
     ${llmStatsHTML(calls)}
     <div class="table-wrap"><table class="llm-table">
-      <thead><tr><th>#</th><th>At</th><th>Model</th><th>TTFB</th><th>Latency</th><th>Tokens in→out</th><th>Agent</th><th>Output</th></tr></thead>
+      <thead><tr><th>#</th><th>At</th><th class="llm-m">Model</th><th>TTFB</th><th>Latency</th><th>Tokens in→out</th><th class="llm-a">Agent</th><th class="llm-o">Output</th></tr></thead>
       <tbody>${calls.map((c, i) => `<tr data-llm="${esc(c.id)}">
-        <td>${i + 1}</td><td class="mono">+${(c.t - t0).toFixed(1)}s</td><td>${llmModelHTML(c)}</td>
+        <td>${i + 1}</td><td class="mono">+${(c.t - t0).toFixed(1)}s</td><td class="llm-t llm-m" title="${esc(llmModelText(c))}">${llmModelHTML(c)}</td>
         <td>${fmtMs(c.ttfb_ms)}</td><td><b>${fmtMs(c.latency_ms)}</b></td>
         <td>${fmtTok(llmIn(c))}→${fmtTok(llmOut(c))}</td>
-        <td class="llm-t" title="${esc(c.title)}">${esc(c.title)}</td>
-        <td class="llm-t">${c.routed ? routedOutputHTML(c) : c.error ? '<span class="badge fail">error</span>' : c.tool_calls?.length ? '→ ' + esc(c.tool_calls.join(', ')) : esc(c.content || '')}</td></tr>`).join('')}</tbody>
+        <td class="llm-t llm-a" title="${esc(c.title)}">${esc(c.title)}</td>
+        <td class="llm-t llm-o" title="${esc(llmOutputText(c))}">${c.routed ? routedOutputHTML(c) : c.error ? '<span class="badge fail">error</span>' : c.tool_calls?.length ? '→ ' + esc(c.tool_calls.join(', ')) : esc(c.content || '')}</td></tr>`).join('')}</tbody>
     </table></div>
   </div>`;
 }
