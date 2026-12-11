@@ -10,7 +10,8 @@ Uncommitted work is kept:
     update would overwrite) is skipped and reported — never forced.
 
 On the EC2 host (--restart) it also restarts the services whose code changed;
-restarts that would cut a running test are deferred to a later run.
+restarts that would cut a running test are deferred to a later run. A checkout
+its service hot-reloads (HOT_RELOADED) is not even pulled while a test runs.
 
 Runs on the Mac from launchd (deploy/launchd/) and on EC2 from
 talkbench-repo-sync.timer. Python 3.9+, stdlib only.
@@ -45,6 +46,11 @@ RESTARTS: dict[str, list[tuple[str, list[str]]]] = {
 }
 # Restarting these mid-test kills the test; the viewer itself uses KillMode=process.
 TEST_SENSITIVE = ("talkbench-mcp@", "ai-agent-system", "talkbench-llm-proxy@")
+# Checkouts a running service reloads by itself (Quarkus dev mode recompiles changed
+# sources on the next request), so deferring the restart is not enough: the pull
+# itself waits until no test is running. On 2026-12-11 a mid-test pull of an
+# openai-java major bump broke the build and every later trial got a 500.
+HOT_RELOADED = ("ai-agent-system",)
 
 
 def log(msg: str) -> None:
@@ -172,11 +178,17 @@ def main() -> int:
             state = {}
     pending: set[str] = set(state.get("pending_restarts", []))
     results, problems = {}, []
+    busy: bool | None = None  # tests_running(), asked once and only when needed
     for repo in a.repos:
-        try:
-            r = sync_repo(repo.expanduser().resolve(), a.as_user)
-        except Exception as e:  # network blips, auth, timeouts: report and move on
-            r = {"state": "error", "detail": str(e)[:400]}
+        if repo.name in HOT_RELOADED:
+            busy = tests_running() if busy is None else busy
+        if repo.name in HOT_RELOADED and busy:
+            r = {"state": "deferred", "detail": "a test is running; the service would hot-reload the pull mid-test"}
+        else:
+            try:
+                r = sync_repo(repo.expanduser().resolve(), a.as_user)
+            except Exception as e:  # network blips, auth, timeouts: report and move on
+                r = {"state": "error", "detail": str(e)[:400]}
         r["at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         results[repo.name] = r
         line = f"{repo.name}: {r['state']}"
@@ -192,7 +204,7 @@ def main() -> int:
             problems.append(line)
 
     if a.restart and pending:
-        busy = tests_running()
+        busy = tests_running() if busy is None else busy
         for unit in sorted(pending):
             if busy and unit.startswith(TEST_SENSITIVE):
                 log(f"restart of {unit} deferred: a test is running")
@@ -205,7 +217,7 @@ def main() -> int:
     if a.state:
         prev = state.get("repos", {})
         for name, r in results.items():  # keep the last update's details visible
-            if r["state"] == "current" and prev.get(name, {}).get("last_update"):
+            if r["state"] in ("current", "deferred") and prev.get(name, {}).get("last_update"):
                 r["last_update"] = prev[name]["last_update"]
             elif r["state"] == "updated":
                 r["last_update"] = {k: r[k] for k in ("at", "from", "head")}
