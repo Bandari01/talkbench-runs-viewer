@@ -256,7 +256,7 @@
   details.menu > summary { cursor: pointer; user-select: none; }
   details.menu > summary::before { content: none; }
   details.menu > summary::after { content: ''; display: inline-block; vertical-align: 2px; width: 5px; height: 5px; margin-left: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: .6; }
-  .menu-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 280px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-pop); }
+  .menu-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: max-content; max-width: calc(100vw - 32px); padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-pop); }
   .menu-pop a { display: block; padding: 7px 10px; border-radius: 5px; color: var(--fg); font-size: 13px; text-decoration: none; }
   .menu-pop a:hover, .menu-pop a:focus-visible { background: var(--surface-2); }
   .sc-rates { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0 4px; }
@@ -394,19 +394,13 @@
   /* records.json ↔ conversation.json: rows of turns against messages, the words one side lacks marked */
   #transcript.diff-mode .tr-main { display: none; }
   .transcript-head .seg { margin-left: 4px; }
-  .td-src { margin: 0 0 14px; font-size: 13px; }
-  .td-src summary { cursor: pointer; font-weight: 600; color: var(--fg-soft); padding: 2px 0; }
-  .td-src table { width: 100%; border-collapse: collapse; margin-top: 8px; table-layout: fixed; }
-  .td-src th, .td-src td { text-align: left; vertical-align: top; padding: 7px 10px; border-top: 1px solid var(--border-soft); line-height: 1.5; overflow-wrap: anywhere; }
-  .td-src th { font-weight: 600; color: var(--muted); white-space: normal; }
-  .td-src thead th { color: var(--fg); border-top: 0; }
-  .td-src tr > :first-child { width: 72px; padding-left: 0; }
-  .td-src .why { margin: 10px 0 0; padding: 9px 12px; border-radius: 8px; background: var(--surface-2); color: var(--fg-soft); line-height: 1.55; }
   .td-gap { margin: 0 0 12px; padding: 9px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); font-size: 13px; }
   .td-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 10px 22px; margin: 0 0 12px; }
   .td-legend h4 { margin: 0 0 4px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
   .td-legend h4 .muted { font-weight: 400; }
-  .td-k { display: grid; grid-template-columns: 104px 28px 1fr; align-items: baseline; gap: 2px 8px; width: 100%; padding: 4px 6px; margin: 0 -6px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 12.5px; color: var(--fg-soft); text-align: left; cursor: pointer; transition: background-color var(--dur-1); }
+  .td-legend > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+  .td-legend h4 { flex: 1 0 100%; }
+  .td-k { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 3px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 12.5px; color: var(--fg-soft); text-align: left; cursor: pointer; transition: background-color var(--dur-1); }
   .td-k:hover { background: var(--surface-2); }
   .td-k.on { background: var(--surface-3); }
   .td-k .n { font-variant-numeric: tabular-nums; text-align: right; font-weight: 600; color: var(--fg); }
@@ -629,7 +623,9 @@
   .tp-item.flash { animation: call-flash 1.6s var(--ease-out); }
   .tp-body.only-lost .tp-group .tp-list > .tp-item:not(.lost), .tp-body.only-lost .tp-group.clean, .tp-body.only-lost .tp-group .tp-legend, .tp-body.only-lost .tp-group .tp-k { display: none; }
   /* run page: lost points across the run */
-  .loss-sum { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+  .loss-sum { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 16px 0; font-size: 12.5px; color: var(--muted); }  /* a table card has no padding of its own */
+  .loss-sum + .table-wrap { margin-top: 8px; }
+  .card-foot { padding: 10px 16px 14px; border-top: 1px solid var(--border-soft); }
   .loss-sum b { color: var(--fg); font-variant-numeric: tabular-nums; }
   .loss-table td { vertical-align: top; }
   .loss-table .ids { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 12px; }
@@ -2094,7 +2090,7 @@ function lossCardHTML(scens) {
           r.ids.length > MAX_IDS ? `<span class="muted">+${r.ids.length - MAX_IDS} more</span>` : ''}</div></td>
       </tr>`).join('')}</tbody>
     </table></div>
-    ${rows.length > LOSS_ROWS ? `<div style="margin-top:8px"><button class="navbtn" type="button" id="lossMore">Show all ${rows.length}</button></div>` : ''}</div>`;
+    ${rows.length > LOSS_ROWS ? `<div class="card-foot"><button class="navbtn" type="button" id="lossMore">Show all ${rows.length}</button></div>` : ''}</div>`;
 }
 
 async function fillLosses(path, seq) {
@@ -3249,7 +3245,6 @@ function initPlayBar(align) {
 
 /* ---------- records.json ↔ conversation.json ---------- */
 const TD_VIEW_KEY = 'viewer_transcript_view';  // 'diff' while this reader wants the comparison open
-const TD_SRC_KEY = 'viewer_tdiff_sources';     // '0' once this reader folded the "where they come from" table
 const TD_WHO = { user: '用户', agent: 'Agent' };
 // per speaker and row kind: [label, badge class, why the two files differ there]
 const TD_KINDS = {
@@ -3277,7 +3272,6 @@ const TD_KINDS = {
 };
 
 function renderTranscriptDiff(diff, align) {
-  const srcOpen = (() => { try { return localStorage.getItem(TD_SRC_KEY) !== '0'; } catch (e) { return true; } })();
   const stamps = diff.rows.flatMap(r => [...r.conversation, ...r.records]).map(x => x.timestamp).filter(t => t != null);
   const t0 = stamps.length ? Math.min(...stamps) : 0;
   const seek = (s, title, approx) => {
@@ -3323,38 +3317,21 @@ function renderTranscriptDiff(diff, align) {
     const counts = diff.counts[sp] || {}, total = diff.totals[sp];
     return `<div><h4>${TD_WHO[sp]} <span class="muted">· conversation.json ${total.conversation} 段，records.json ${total.records} 条</span></h4>
       ${Object.entries(TD_KINDS[sp]).filter(([k]) => counts[k]).map(([k, [label, cls, why]]) => `
-      <button type="button" class="td-k" data-filter="${sp}:${k}" aria-pressed="false" title="只看这一类">
-        <span class="badge ${cls}">${label}</span><span class="n">${counts[k]}</span><span>${why}</span></button>`).join('')}
+      <button type="button" class="td-k" data-filter="${sp}:${k}" aria-pressed="false" title="${esc(why)} · 点击只看这一类">
+        <span class="badge ${cls}">${label}</span><span class="n">${counts[k]}</span></button>`).join('')}
     </div>`;
   }).join('');
   const gap = diff.clock_gap ? (diff.clock_gap >= 7200 ? `${(diff.clock_gap / 3600).toFixed(1)} 小时` : `${Math.round(diff.clock_gap / 60)} 分钟`) : '';
 
   return `
-  <details class="td-src" id="tdSrc"${srcOpen ? ' open' : ''}>
-    <summary>这两个文件从哪来、为什么不一样</summary>
-    <table>
-      <thead><tr><th></th><th>conversation.json · talk-bench 侧</th><th>records.json · Talkdesk 侧</th></tr></thead>
-      <tbody>
-        <tr><th>谁写的</th><td>talk-bench 的编排器（ConversationRecorder），通话结束时一次写出</td>
-          <td>talk-bench-talkdesk 适配器：把 Talkdesk 每个 output_response 帧里的 <span class="mono">records</span> 原样攒起来</td></tr>
-        <tr><th>用户</th><td>用户模拟器生成的原文，送去 TTS 之前</td><td>Talkdesk 的 ASR 从通话音频里听到的文字</td></tr>
-        <tr><th>Agent</th><td>talk-bench 自己的 ASR 从 Agent 音频里转写出来的</td><td>平台 LLM 生成的回复原文，送去 TTS 之前，不管最后播没播出</td></tr>
-        <tr><th>怎么切分</th><td>用户：模拟器每说一次算一段；Agent：ASR 判断一句话说完（speech_final）就切</td><td>平台自己的 turn-taking，一条消息一行</td></tr>
-        <tr><th>时间</th><td>用户说完、或 ASR 出结果的时刻（本机时钟）</td><td>Talkdesk 记下这条消息的时刻（平台时钟）</td></tr>
-        <tr><th>另外</th><td>只有对话</td><td>还有内部流转和 tool call；但用户抢话时，被放弃的 turn 不发回 output_response，它的消息和 tool call 都不在这里</td></tr>
-      </tbody>
-    </table>
-    <p class="why">所以两边的差异只有几种来源：<b>用户</b>那几行来自 Talkdesk 的 ASR 和断句；<b>Agent</b> 那几行来自 talk-bench 的 ASR，以及回复没播完、没播出；整段缺失则是 records.json 没收到那个 turn。下面按说话人把两边逐段对齐，<mark class="dx">高亮</mark>的是另一边没有的词。</p>
-  </details>
   ${gap ? `<div class="td-gap" role="note">records.json 的时间和这通电话相差 ${gap}，没有重叠：它多半是另一次会话留下的，所以下面几乎全是缺失。</div>` : ''}
   <div class="td-legend">${legend}</div>
   <div class="td-tools">
     <label><input type="checkbox" id="tdOnly"> 只看有差异的行</label>
     <span id="tdCount" aria-live="polite"></span>
     <button class="navbtn" type="button" id="tdClear" hidden>清除筛选</button>
-    <span>records.json 另有 ${diff.hidden.notes} 条内部流转、${diff.hidden.tools} 个 tool call，不在比对范围内</span>
   </div>
-  <div class="td-row td-head" aria-hidden="true"><div>conversation.json <span class="muted">· 模拟器原文 / Agent 音频的 ASR</span></div><div></div><div>records.json <span class="muted">· Talkdesk 的 ASR / 回复原文</span></div></div>
+  <div class="td-row td-head" aria-hidden="true"><div>conversation.json</div><div></div><div>records.json</div></div>
   ${rows || '<p class="muted">两边都没有对话。</p>'}`;
 }
 
@@ -3385,9 +3362,6 @@ function initTranscriptDiff(box) {
   });
   clear.addEventListener('click', () => { filter = ''; apply(); });
   only.addEventListener('change', apply);
-  box.querySelector('#tdSrc').addEventListener('toggle', e => {
-    try { localStorage.setItem(TD_SRC_KEY, e.target.open ? '' : '0'); } catch (err) { /* private mode */ }
-  });
   apply();
 }
 
@@ -7698,6 +7672,14 @@ document.addEventListener('click', e => {
     if (!m.contains(e.target) || e.target.closest('.menu-pop a')) m.open = false;
   });
 });
+// opens toward the side with room: right-aligned to its button, or left-aligned when that would leave the screen
+document.addEventListener('toggle', e => {
+  const m = e.target;
+  if (!m.matches?.('details.menu') || !m.open) return;
+  const pop = m.querySelector('.menu-pop');
+  pop.style.left = pop.style.right = '';
+  if (pop.getBoundingClientRect().left < 8) { pop.style.right = 'auto'; pop.style.left = '0'; }
+}, true);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') document.querySelectorAll('details.menu[open]').forEach(m => { m.open = false; m.querySelector('summary').focus(); });
 });
