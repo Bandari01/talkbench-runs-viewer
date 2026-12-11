@@ -54,6 +54,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from app import admin_auth as _admin_auth_mod
+from app import remote_upload as _remote_upload
 from app import scorecard as _scorecard
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -2631,8 +2632,7 @@ def api_run_download(path: str = Query(...), text_only: bool = Query(False)):
 @app.delete("/api/run")
 def api_delete_run(path: str = Query(...)):
     run_dir = _data_dir_at_depth(path, 1, "run")
-    if any(j["status"] in _ACTIVE and path in (j.get("run_path"), Path(j.get("run_dir") or "").name)
-           for j in list(_jobs.values())):
+    if _run_being_written(path):
         raise HTTPException(status_code=409, detail="a test is still writing this run — stop it first")
     trash = DATA_DIR / f".deleting-{uuid.uuid4().hex[:12]}"
     # under the lock Sync and job snapshots swap run dirs with; moved out of the index at once,
@@ -2650,8 +2650,64 @@ def api_delete_run(path: str = Query(...)):
         notes = _load_run_notes()
         if notes.pop(path, None) is not None:
             _write_json(RUN_NOTES_FILE, dict(sorted(notes.items())), indent=2)
+    _uploader.forget(path)
     _invalidate_index()
     return {"deleted": path}
+
+
+# ---- upload runs to another viewer (EC2) over SSH: see app/remote_upload.py ----
+_uploader = _remote_upload.Uploader(DATA_DIR, DATA_DIR / ".remote_uploads.json")
+
+
+def _run_being_written(path: str) -> bool:
+    return any(j["status"] in _ACTIVE and path in (j.get("run_path"), Path(j.get("run_dir") or "").name)
+               for j in list(_jobs.values()))
+
+
+def _upload_payload(request: Request) -> dict[str, Any]:
+    cfg = _remote_upload.config()
+    if not cfg:
+        return {"enabled": False}
+    return {"enabled": True, "allowed": _admin_allowed(request), "name": cfg["name"], "url": cfg["url"],
+            "target": f"{cfg['host']}:{cfg['data']}", "runs": _uploader.snapshot()}
+
+
+@app.get("/api/remote_upload")
+def api_remote_upload(request: Request):
+    """Whether runs can be uploaded to the other viewer (VIEWER_UPLOAD_TARGET), and each run's last upload."""
+    return _upload_payload(request)
+
+
+class RemoteUploadBody(BaseModel):
+    paths: list[str]
+    replace: bool = False
+
+
+@app.post("/api/remote_upload")
+def api_remote_upload_start(body: RemoteUploadBody, request: Request):
+    """Queue runs for upload. Uses this host's SSH login, so it is an admin action."""
+    _require_local(request)
+    cfg = _remote_upload.config()
+    if not cfg:
+        raise HTTPException(status_code=400, detail="uploads are off: set VIEWER_UPLOAD_TARGET in the viewer's .env")
+    names = []
+    for path in dict.fromkeys(body.paths):
+        _data_dir_at_depth(path, 1, "run")  # 400/404 on a bad or missing run
+        if _run_being_written(path):
+            raise HTTPException(status_code=409, detail=f"a test is still writing {path} — wait for it to finish")
+        names.append(path)
+    if not names:
+        raise HTTPException(status_code=400, detail="no runs given")
+    _uploader.enqueue(names, body.replace, cfg)
+    return _upload_payload(request)
+
+
+@app.delete("/api/remote_upload")
+def api_remote_upload_cancel(request: Request, path: str = Query(...)):
+    _require_local(request)
+    if not _uploader.cancel(path):
+        raise HTTPException(status_code=409, detail="this run is not uploading")
+    return _upload_payload(request)
 
 
 # ---- folder sync: begin -> chunk (repeated) -> commit ----
