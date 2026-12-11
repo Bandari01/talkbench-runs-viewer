@@ -2160,6 +2160,7 @@ async function renderRun(path) {
       ${res?.run_context?.agent_config ? `<a class="navbtn" href="#/test?from=${encodeURIComponent(path)}" title="Open the Run test page with this run's agent config and task set filled in">Re-run this agent…</a>` : ''}
       <a class="navbtn" href="#/compare?a=${encodeURIComponent(path)}">Compare with…</a>
       <a class="navbtn" id="downloadRunBtn" href="/api/run_download?path=${encodeURIComponent(path)}" download title="Download this run's whole folder (results, audio, conversations, logs) as a .zip">Download data</a>
+      <a class="navbtn" id="downloadRunTextBtn" href="/api/run_download?path=${encodeURIComponent(path)}&text_only=1" download title="Download this run's folder without the audio (.wav) files — results, conversations, logs only — as a .zip">Download text only</a>
       <button class="navbtn danger" id="deleteRunBtn" type="button" title="Delete this run from the archive">Delete run</button>
     </div>
     <div class="muted mono">${copyNameBtn(path)}</div>

@@ -2599,10 +2599,14 @@ def _undelete(name: str) -> None:
             _write_json(DELETED_RUNS_FILE, sorted(names))
 
 
+_AUDIO_SUFFIXES = (".wav", ".mp3", ".ogg", ".flac", ".m4a", ".opus", ".pcm", ".raw")
+
+
 @app.get("/api/run_download")
-def api_run_download(path: str = Query(...)):
+def api_run_download(path: str = Query(...), text_only: bool = Query(False)):
     """The run's whole folder (results, audio, conversation, logs ...) as one zip. Built in a
-    temp file under data/ (audio can be hundreds of MB) and removed once it has been sent."""
+    temp file under data/ (audio can be hundreds of MB) and removed once it has been sent.
+    text_only leaves the audio files out (results, conversations, logs only)."""
     run_dir = _data_dir_at_depth(path, 1, "run")
     tmp_dir = DATA_DIR / ".downloads"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -2611,13 +2615,16 @@ def api_run_download(path: str = Query(...)):
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as zf:
             for f in sorted(run_dir.rglob("*")):
                 if f.is_file() and not f.is_symlink():
+                    audio = f.suffix.lower() in _AUDIO_SUFFIXES
+                    if audio and text_only:
+                        continue
                     # audio is already compressed or incompressible: store it as is
-                    kind = zipfile.ZIP_STORED if f.suffix.lower() in (".wav", ".mp3", ".ogg") else zipfile.ZIP_DEFLATED
+                    kind = zipfile.ZIP_STORED if audio else zipfile.ZIP_DEFLATED
                     zf.write(f, f"{path}/{f.relative_to(run_dir).as_posix()}", compress_type=kind)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return FileResponse(tmp, media_type="application/zip", filename=f"{path}.zip",
+    return FileResponse(tmp, media_type="application/zip", filename=f"{path}{'-text' if text_only else ''}.zip",
                         background=BackgroundTask(tmp.unlink, missing_ok=True))
 
 
