@@ -75,6 +75,7 @@ TS_RE = re.compile(r"(\d{8}T\d{6}Z)")
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     # scheduled tests start with the server, not on import (scripts may import this module)
+    _reattach_jobs()
     threading.Thread(target=_scheduler_loop, name="test-scheduler", daemon=True).start()
     threading.Thread(target=_dispatcher_loop, name="test-queue", daemon=True).start()
     yield
@@ -4974,8 +4975,7 @@ def _watch_job(job_id: str, proc: subprocess.Popen | None) -> None:
 
 
 def _recover_jobs() -> None:
-    """Reload job records at startup; re-attach to tests still running (they live in
-    their own session, so a viewer restart does not stop them)."""
+    """Reload job records at import, so every reader of _jobs sees them."""
     if not JOBS_DIR.is_dir():
         return
     for d in sorted(JOBS_DIR.iterdir()):
@@ -4988,7 +4988,13 @@ def _recover_jobs() -> None:
             res = _load_json(Path(job["run_dir"]) / "results.json")
             job["errored"] = res.get("scenarios_errored") if isinstance(res, dict) else None
         _jobs[job["id"]] = job
-    # once every record is loaded, so _locate_run_dir skips the run dirs the others claim
+
+
+def _reattach_jobs() -> None:
+    """Follow the tests a previous viewer process started (they live in their own session, so a
+    viewer restart does not stop them). Run from the server's lifespan, not on import: a watcher
+    started mid-import could call a function defined further down this module (NameError), and
+    once every record is loaded _locate_run_dir skips the run dirs the others claim."""
     for job in list(_jobs.values()):
         if job.get("status") in ("running", "cancelling"):
             # still running (its own session survives a viewer restart): followed to its end;
