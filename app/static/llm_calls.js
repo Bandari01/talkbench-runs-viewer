@@ -41,7 +41,6 @@ const LLM_RESET_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="no
 (function llmStyles() {
   const css = `
   #llmPage .page-head { margin-bottom: 4px; }
-  .llm-sub { font-size: 13px; color: var(--muted); margin-top: 4px; max-width: 760px; line-height: 1.5; }
   .llm-kpis { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); margin: 16px 0 18px; }
   .llm-kpis .v.mono { font-family: var(--mono); font-size: 14px; letter-spacing: 0; margin-top: 6px; overflow-wrap: anywhere; line-height: 1.35; }
   .llm-kpis .v.bad { color: var(--fail); }
@@ -63,7 +62,6 @@ const LLM_RESET_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="no
   .llm-mod-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
   .llm-mod-head > div:first-child { flex: 1 1 260px; min-width: 0; }
   .llm-mod-head h3 { margin: 0; font-size: 14.5px; display: flex; align-items: baseline; gap: 8px; }
-  .llm-mod-head .llm-mod-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
   .llm-mod-count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
   .llm-mod-all { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
   .llm-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(230px, 290px) minmax(150px, 200px); gap: 8px 20px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--border-soft); transition: background-color var(--dur-2); }
@@ -74,7 +72,6 @@ const LLM_RESET_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="no
   .llm-name .badge { font-weight: 500; font-size: 11px; padding: 0 7px; line-height: 17px; }
   .badge.set { background: var(--ring); color: var(--link); border-color: transparent; }
   .llm-desc { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
-  .llm-pn { font: 11px/1.4 var(--mono); color: var(--faint); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .llm-pick { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .llm-sel { flex: 1; min-width: 0; padding: 7px 28px 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg); font: inherit; font-size: 13px; text-overflow: ellipsis; transition: border-color var(--dur-1), box-shadow var(--dur-1); }
   .llm-sel:hover:not(:disabled) { border-color: var(--faint); }
@@ -186,6 +183,12 @@ function llmOptionsHTML(d, selected) {
     + (pending.length ? `<optgroup label="Being checked">${pending.map(m => `<option disabled>${esc(m.key)} — checking…</option>`).join('')}</optgroup>` : '');
 }
 
+// "Turn-completion classifier" under "Turn completion classifier" says nothing new
+const llmNorm = s => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+const llmSameText = (desc, name) => {
+  const a = llmNorm(desc), b = llmNorm(name);
+  return a === b || b.includes(a) || (a.includes(b) && a.length - b.length <= 6);
+};
 function llmCallRowHTML(c, d) {
   const set = !!c.runtime_model, lock = d.calls_editable === false ? ' disabled' : '';
   const name = llmShort(c.prompt_name);
@@ -194,11 +197,10 @@ function llmCallRowHTML(c, d) {
        <div class="last" title="Last call ${esc(llmWhen(c.last_at))} (Beijing)${c.last_model ? ' on ' + esc(c.last_model) : ''}">${c.last_model ? `<span class="mono">${esc(c.last_model)}</span> · ` : ''}${c.last_at ? fmtElapsed(Date.parse(c.last_at) / 1000) + ' ago' : ''}</div>`
     : '<div>Not called yet</div>';
   return `<div class="llm-row${set ? ' is-set' : ''}" data-row="${esc(c.prompt_name)}">
-    <div>
+    <div title="${esc(c.prompt_name)}">
       <div class="llm-name">${esc(name)}${set ? '<span class="badge set" title="Chosen on this page; kept across platform restarts">custom</span>'
         : c.source === 'config' ? '<span class="badge na" title="Set by llm.call-models / LLM_CALL_MODELS">config</span>' : ''}</div>
-      ${c.description ? `<div class="llm-desc">${esc(c.description)}</div>` : ''}
-      <div class="llm-pn" title="${esc(c.prompt_name)}">${esc(c.prompt_name)}</div>
+      ${c.description && !llmSameText(c.description, name) ? `<div class="llm-desc">${esc(c.description)}</div>` : ''}
     </div>
     <div class="llm-pick">
       <select class="llm-sel${set ? ' is-set' : ''}" data-llm-call="${esc(c.prompt_name)}" aria-label="Model for ${esc(name)}"${lock}>
@@ -228,7 +230,7 @@ function llmModulesHTML(d) {
     if (!shown.length) return '';
     return `<section class="card llm-mod" aria-labelledby="llm-mod-${g}">
       <div class="llm-mod-head">
-        <div><h3 id="llm-mod-${g}">${esc(label)}<span class="llm-mod-count">${all.length} call${all.length === 1 ? '' : 's'}${nSet ? ` · ${nSet} custom` : ''}</span></h3><div class="llm-mod-sub">${esc(sub)}</div></div>
+        <div><h3 id="llm-mod-${g}" title="${esc(sub)}">${esc(label)}<span class="llm-mod-count">${all.length} call${all.length === 1 ? '' : 's'}${nSet ? ` · ${nSet} custom` : ''}</span></h3></div>
         <label class="llm-mod-all">All in module
           <select class="llm-sel" data-llm-group="${g}" aria-label="Set every ${esc(label)} call to a model"${lock}>
             <option value="" selected disabled>Choose a model…</option>
@@ -337,7 +339,7 @@ function llmJobsRowsHTML(d) {
 function llmRecentRowsHTML(d) {
   return d.overview.recent.map(r => `<tr>
     <td class="nowrap mono muted">${esc(llmWhen(r.at))}</td>
-    <td><span class="llm-name" style="font-size:13px">${esc(llmShort(r.prompt_name))}</span><div class="llm-pn">${esc(r.prompt_name)}</div></td>
+    <td title="${esc(r.prompt_name)}"><span class="llm-name" style="font-size:13px">${esc(llmShort(r.prompt_name))}</span></td>
     <td class="nowrap"><span class="mono">${esc(r.model)}</span><div class="subscore">${esc(r.source)}</div></td>
     <td class="llm-num">${llmMs(r.millis)}</td>
     <td>${r.ok ? '<span class="badge pass">ok</span>' : `<span class="badge fail">error</span><div class="llm-err">${esc((r.error || '').slice(0, 160))}</div>`}</td>
@@ -445,8 +447,7 @@ function llmPageHTML(d) {
   const nSet = o.calls.filter(c => c.runtime_model).length, nUsed = o.calls.filter(c => c.count).length;
   const filterBtn = (id, label, n) => `<button type="button" data-llm-filter="${id}" class="${llmState.filter === id ? 'active' : ''}" aria-pressed="${llmState.filter === id}">${label}${n != null ? `<span class="seg-n">${n}</span>` : ''}</button>`;
   return `<div id="llmPage">
-    <div class="page-head"><h2>LLM calls</h2>
-      <div class="llm-sub">Choose which model each LLM call of the local AI Agent Platform uses. A change applies to the call's next request, with no restart, and stays across platform restarts.</div></div>
+    <div class="page-head"><h2>LLM calls</h2></div>
     <div class="chips llm-kpis" id="llmKpis">${llmKpisHTML(d)}</div>
     ${d.local === false ? `<div class="notice llm-notice">${ICONS.lock}<span>You can pick a model for any call and add a Baseten model here. A model on any other endpoint (a local server, …) and removing models are only possible in the viewer opened at localhost.</span></div>` : ''}
     ${o.ai_platform ? '<div class="notice warn llm-notice">The platform sends LLM calls through the AI Platform: per-call models are ignored until it calls OpenAI directly.</div>' : ''}
@@ -462,7 +463,7 @@ function llmPageHTML(d) {
       <div id="llmMods">${llmModulesHTML(d)}</div>`)}
 
     ${llmPanel('models', `
-      <div class="llm-models-bar"><span>Every model is checked with one real request, the way the platform sends it (tool included); only those that answer show in the call pickers. Checks repeat every 12 h, or when a model changes.</span>
+      <div class="llm-models-bar"><span title="One real request each, the way the platform sends it (tool included); repeated every 12 h or when a model changes">Only models that answer a test request show in the pickers.</span>
         <button class="navbtn" type="button" id="llmRecheckAll">Check all again</button></div>
       <div id="llmModels">${llmModelsHTML(d)}</div>
       <div class="card" id="llmFormCard"><h3 class="step-h"><span class="step-n">+</span><span id="llmFormTitle">Add a model</span></h3><div id="llmForm">${llmFormHTML(d)}</div></div>`)}
@@ -476,7 +477,7 @@ function llmPageHTML(d) {
 
     ${llmPanel('tests', `<div class="card">
       <div class="actions-row" style="margin:0 0 12px;justify-content:space-between;align-items:center">
-        <p class="muted" style="font-size:12.5px;margin:0;max-width:640px">Tests of the local platform, with the call models each one started on. “Run again…” opens Run test with that run's agent.yaml and scenarios on the current call models.</p>
+        <span></span>
         <a class="btn primary" href="#/test">${ICONS.play} New test…</a></div>
       <div class="table-wrap jobs-wrap"><table style="min-width:900px"><thead><tr><th>Status</th><th>Agent / domain</th><th>Started (Beijing)</th><th>Result</th><th>LLM setup</th><th></th></tr></thead>
         <tbody id="llmJobRows">${llmJobsRowsHTML(d)}</tbody></table></div>

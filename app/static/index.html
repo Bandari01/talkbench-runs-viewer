@@ -897,7 +897,6 @@
   .preset.active { border-color: var(--fg); }
   .preset .p-name { display: flex; align-items: flex-start; gap: 6px; font-weight: 600; font-size: 13.5px; line-height: 20px; }
   .preset .p-name svg { color: var(--muted); flex: none; margin-top: 2.5px; }  /* on the first line's centre, also for two-line names */
-  .preset .p-mod { color: var(--muted); font-size: 11px; font-family: var(--mono); margin-top: auto; padding-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 16px; margin-top: 14px; }
   .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .field.wide { grid-column: 1 / -1; }
@@ -1087,7 +1086,6 @@
   .env-add .btn { justify-self: start; }
   .set-block { border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px 14px 14px; margin: 0 0 14px; min-width: 0; }
   .set-block > legend { font: 600 13px var(--mono); padding: 0 6px; }
-  .set-block .block-help { font-size: 12px; color: var(--muted); margin: 0; }
   .set-block .form-grid { margin-top: 10px; }
   .set-sub { grid-column: 1 / -1; padding-top: 10px; border-top: 1px dashed var(--border); }
   .set-sub > .set-sub-h { font: 600 12px var(--mono); color: var(--fg-soft); }
@@ -2833,18 +2831,21 @@ function cmpSummaryHTML(d) {
     ['fail', 'Both fail', counts.both_fail, ''],
   ];
   const voiceOnly = { note: crossModal ? 'voice-only metric' : '' };
+  // a row whose two values equal the two pass rates repeats the Passed row
+  const near = (x, y) => typeof x === 'number' && typeof y === 'number' && Math.abs(x - y) < 0.002;
+  const sameAsRate = (va, vb) => near(va, rate(a.stats)) && near(vb, rate(b.stats));
   const notComparable = { better: crossModal ? null : 'high', note: crossModal ? 'not comparable across modalities' : '' };
   const rows = [
     cmpMetricRow('Passed (shared scenarios)', rate(a.stats), rate(b.stats),
       { note: `${a.stats.passed}/${a.stats.total} vs ${b.stats.passed}/${b.stats.total}` }),
-    cmpMetricRow('Avg goal score', a.stats.goal_score, b.stats.goal_score),
+    sameAsRate(a.stats.goal_score, b.stats.goal_score) ? '' : cmpMetricRow('Avg goal score', a.stats.goal_score, b.stats.goal_score),
     cmpMetricRow('Tool recall', a.stats.tool_recall, b.stats.tool_recall),
     cmpMetricRow('Tool precision', a.stats.tool_precision, b.stats.tool_precision),
     cmpMetricRow('Avg tool calls', a.stats.tool_calls, b.stats.tool_calls, { better: null }),
     cmpMetricRow('Avg turns', a.stats.turn_count, b.stats.turn_count, { better: null }),
     cmpMetricRow('Avg duration', a.stats.duration_ms, b.stats.duration_ms, { fmt: fmtDur, better: 'low' }),
     `<tr class="cmp-group"><td colspan="4">talk-bench evaluation (whole run)</td></tr>`,
-    cmpMetricRow('Resolution', ev(a, 'resolution'), ev(b, 'resolution')),
+    sameAsRate(ev(a, 'resolution'), ev(b, 'resolution')) ? '' : cmpMetricRow('Resolution', ev(a, 'resolution'), ev(b, 'resolution')),
     cmpMetricRow('Customer effort', ev(a, 'customer_effort'), ev(b, 'customer_effort')),
     cmpMetricRow('Conversation quality', ev(a, 'conversation_quality'), ev(b, 'conversation_quality')),
     cmpMetricRow('Responsiveness', ev(a, 'responsiveness'), ev(b, 'responsiveness'), voiceOnly),
@@ -2928,8 +2929,6 @@ async function renderCompare(params) {
   <div class="crumbs"><a href="#">All runs</a> / Compare</div>
   <div class="card">
     <h2>Compare two runs</h2>
-    <p class="muted" style="font-size:12.5px;margin-top:-4px">
-      Scenarios are aligned by id, so text and voice runs of the same task set line up row by row.</p>
     <div class="cmp-pickers">
       ${cmpPickerHTML('a', a)}
       <button class="icon-btn cmp-swap" id="cmpSwap" type="button" title="Swap A and B"
@@ -2957,7 +2956,7 @@ async function renderCompare(params) {
   CUR_CMP = d;
   cmpState.sort = 'id';
   cmpState.dir = 1;
-  setTopTitle(`${cmpShortName(d.a)} vs ${cmpShortName(d.b)}`);
+  setTopTitle('Compare', `${cmpShortName(d.a)} vs ${cmpShortName(d.b)}`);
   if (!d.scenarios.length) {
     body.innerHTML = `<div class="card">These two runs share no scenario ids
       (${esc(d.a.domains.join(', ') || '?')} vs ${esc(d.b.domains.join(', ') || '?')}), so there is nothing to align.</div>`;
@@ -5917,12 +5916,12 @@ function settingsFormHTML(project) {
   return `
   <p class="muted" id="checkoutHelp" style="font-size:12px;margin:6px 0 0">${checkoutHelpHTML(project)}</p>
   <div class="form-grid">
-    <div class="field"><label for="sSource">--source</label><select id="sSource">
+    <div class="field"><label for="sSource">Source</label><select id="sSource">
       <option value="talk_bench">talk_bench</option><option value="tau2">tau2</option></select></div>
     <div class="field" id="sAttackField"><label for="sAttack">Task set</label><select id="sAttack"></select>
       <span class="help" id="sAttackHelp"></span></div>
-    <div class="field"><label for="sDomain">--domain</label><select id="sDomain"></select></div>
-    <div class="field"><label for="sSplit">--split</label><select id="sSplit"></select>
+    <div class="field"><label for="sDomain">Domain</label><select id="sDomain"></select></div>
+    <div class="field"><label for="sSplit">Split</label><select id="sSplit"></select>
       <span class="help" id="sSplitHelp"></span></div>
     <div class="field"><label for="sUserSim">User simulator</label><select id="sUserSim">
       <option value="talk_bench">talk-bench</option><option value="tau2">tau2 native</option></select>
@@ -5932,7 +5931,7 @@ function settingsFormHTML(project) {
       ${SPEECH_COMPLEXITIES.map(c => `<option value="${c}">${c}</option>`).join('')}</select></div>
   </div>
   <div class="field wide" style="margin-top:14px">
-    <label for="scenFilter">Scenarios — <span class="mono">--scenario-ids</span></label>
+    <label for="scenFilter">Scenarios</label>
     <div class="scen-head">
       <input id="scenFilter" placeholder="filter by id or description…" autocomplete="off" spellcheck="false">
       <button class="navbtn" type="button" id="scenAll">Tick all shown</button>
@@ -6120,9 +6119,8 @@ function renderAgentSource() {
   document.querySelectorAll('#agentTabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === testState.tab));
   if (testState.tab === 'presets') {
     box.innerHTML = `<div class="preset-grid">${AGENT_PRESETS.map(p => `
-      <button type="button" class="preset${testState.preset === p.id ? ' active' : ''}" data-preset="${p.id}">
+      <button type="button" class="preset${testState.preset === p.id ? ' active' : ''}" data-preset="${p.id}" title="${esc(p.module)}">
         <div class="p-name">${p.modality === 'voice' ? ICONS.mic : p.modality === 'text' ? ICONS.chat : ICONS.bot}${esc(p.label)}</div>
-        <div class="p-mod" title="${esc(p.module)}">${esc(p.module)}</div>
       </button>`).join('')}</div>`;
   } else if (testState.tab === 'import') {
     box.innerHTML = `
@@ -6224,16 +6222,17 @@ function jobRowHTML(j, resumable) {
   <tr class="${testState.selected === j.id ? 'tr-selected' : ''}">
     <td class="nowrap">${jobStatusHTML(j)}</td>
     <td class="nowrap">${j.owner ? esc(j.owner) : '<span class="muted">—</span>'}</td>
-    <td><b>${esc(j.agent_name)}</b><div class="subscore">${esc(shortModule(j.module))}${j.resume_of || j.cmd?.includes('--resume') ? ' · resume' : ''}</div>${
+    <td title="${esc(j.module || '')}"><b>${esc(j.agent_name)}</b>${j.resume_of || j.cmd?.includes('--resume') ? '<div class="subscore">resume</div>' : ''}${
       j.scheduled_for ? `<div class="subscore" title="Scheduled for ${esc(fmtLocal(j.scheduled_for))} (${esc(BROWSER_TZ)})">scheduled · ${esc(j.schedule_name)}</div>` : ''}</td>
-    <td class="nowrap">${esc(j.source)}${j.project_name && j.project_name !== 'talk-bench' ? `<div class="subscore">${esc(j.project_name)}</div>` : ''}${
-      j.user_simulator === 'tau2' ? '<div class="subscore">τ² user simulator</div>' : ''}${
-      j.speech_complexity ? `<div class="subscore">complexity ${esc(j.speech_complexity)}</div>` : ''}</td>
-    <td class="nowrap">${esc(j.domain)} / ${esc(j.split)}${j.attack_dataset ? `<div class="subscore">attack · ${esc(j.attack_dataset)}</div>` : ''}${ids.length
-      ? `<div class="subscore" title="${esc(ids.join(', '))}">${ids.length} scenario id${ids.length === 1 ? '' : 's'}</div>` : ''}</td>
+    <td class="nowrap">${esc(j.domain)} / ${esc(j.split)}<div class="subscore"${ids.length ? ` title="${esc(ids.join(', '))}"` : ''}>${[
+      esc(j.source) + (j.project_name && j.project_name !== 'talk-bench' ? ` · ${esc(j.project_name)}` : ''),
+      j.attack_dataset && `attack · ${esc(j.attack_dataset)}`,
+      j.user_simulator === 'tau2' && 'τ² user',
+      j.speech_complexity && `complexity ${esc(j.speech_complexity)}`,
+      ids.length && `${ids.length} id${ids.length === 1 ? '' : 's'}`,
+    ].filter(Boolean).join(' · ')}</div></td>
     <td class="nowrap"><span class="mono muted">${esc(fmtWhen(j.started))}</span><div class="subscore">${j.status === 'queued' ? `waiting ${fmtElapsed(j.queued_at || j.started)}` : fmtElapsed(j.started, j.finished)}</div></td>
-    <td class="nowrap">${prog}</td>
-    <td>${jobResultHTML(j)}</td>
+    <td class="nowrap">${j.score || j.error || !running ? jobResultHTML(j) : `<span class="muted">${prog}</span>`}</td>
     <td><div class="job-actions">${actions}</div></td>
   </tr>`;
 }
@@ -6396,8 +6395,7 @@ const resumeRecent = r => !r.running_job && !r.has_results && Date.now() / 1000 
 function resumeCardHTML() {
   return `
   <div class="card" id="resumeCard">
-    <div class="report-head"><h3>Resume a partial run</h3><span class="muted" id="resumeHint" style="font-size:12px"></span></div>
-    <p class="muted" style="font-size:12px;margin:6px 0 0"><code>--resume</code> runs a run's errored and unfinished scenarios again and scores the unscored ones, with the agent and task set its <code>run_config.json</code> recorded, and merges them into the same results.json. Listed: the runs with such scenarios in the checkouts (also those started from a terminal) and in the archive (those tests on this page wrote there).</p>
+    <div class="report-head"><h3 title="talk-bench run --resume: reruns the errored and unfinished scenarios and merges them into the same results.json">Resume a partial run</h3><span class="muted" id="resumeHint" style="font-size:12px"></span></div>
     <div class="form-grid"><div class="field wide">
       <label for="resumeSel">Run</label>
       <select id="resumeSel"><option value="">loading…</option></select>
@@ -6678,7 +6676,7 @@ async function renderTest(params) {
     <div class="list-meta"><span class="count">Tests started from here</span><span class="hint" id="jobsHint"></span></div>
     <div class="table-wrap jobs-wrap">
       <table id="jobsTable">
-        <thead><tr><th>Status</th><th>By</th><th>Agent</th><th>Source</th><th>Domain / split</th><th>Started (Beijing)</th><th>Progress</th><th>Result</th><th></th></tr></thead>
+        <thead><tr><th>Status</th><th>By</th><th>Agent</th><th>Domain / split</th><th>Started (Beijing)</th><th>Result</th><th></th></tr></thead>
         <tbody id="jobRows"></tbody>
       </table>
     </div>
@@ -6948,8 +6946,7 @@ async function renderSettings(params) {
   const project = projects.find(p => p.name === params.get('p')) || projects.find(p => p.name !== 'viewer') || projects[0];
   const file = project.files.some(f => f.file === params.get('f')) ? params.get('f') : project.files[0].file;
   setView(`<div id="settingsPage">
-    <div class="page-head"><h2>Settings</h2>
-      <div class="muted" style="font-size:13px;margin-top:4px">The config files of the ai-ds-research checkout tests run in, and this viewer's own .env.</div></div>
+    <div class="page-head"><h2>Settings</h2></div>
     ${meta.local ? '' : `<div class="notice warn" style="margin:0 0 14px">${esc(setLocalNote(meta))}</div>`}
     <div class="set-top"><div class="seg" id="setProjects">${projects.map(p =>
       `<button type="button" data-set-project="${esc(p.name)}">${esc(p.name === 'viewer' ? 'This viewer' : p.name)}</button>`).join('')}</div></div>
@@ -7006,8 +7003,7 @@ function renderSettingsBody() {
       <button class="navbtn" type="button" id="setSaveAs"${setState.meta.local ? '' : ' disabled'}>Save as new file…</button></div>`;
   }
   if (d.kind === 'project') {
-    html += `<div class="set-bar"><span class="set-applies" style="margin:0">talk-bench reads it at the start of every run from ${esc(setState.project)}; agent YAML blocks and CLI flags override it.</span>
-      <div class="seg">${['form', 'yaml'].map(v => `<button type="button" data-set-view="${v}" class="${setState.view === v ? 'active' : ''}"${v === 'form' && !d.schema ? ' disabled title="talk-bench\'s schema could not be loaded"' : ''}>${v === 'form' ? 'Form' : 'YAML'}</button>`).join('')}</div></div>`;
+    html += `<div class="set-bar"><div class="seg" style="margin-left:auto" title="talk-bench reads this file at the start of every run from ${esc(setState.project)}; agent YAML blocks and CLI flags override it. An empty field is left out of the file, so talk-bench's default applies.">${['form', 'yaml'].map(v => `<button type="button" data-set-view="${v}" class="${setState.view === v ? 'active' : ''}"${v === 'form' && !d.schema ? ' disabled title="talk-bench\'s schema could not be loaded"' : ''}>${v === 'form' ? 'Form' : 'YAML'}</button>`).join('')}</div></div>`;
   }
   if (d.kind === 'env') html += `<p class="set-applies">${esc(d.applies)}</p>` + envEditorHTML();
   else if (d.kind === 'project' && setState.view === 'form') html += projectFormHTML();
@@ -7119,21 +7115,19 @@ function projectFormHTML() {
     const n = schemaNode(schema, props[key]);
     if (fieldKind(n) === 'object') {
       const desc = FIELD_HELP[key] || n.description || '';
-      blocks.push(`<fieldset class="set-block"><legend>${esc(key)}</legend>${desc ? `<p class="block-help">${esc(desc.split('\n\n')[0])}</p>` : ''}
+      blocks.push(`<fieldset class="set-block"><legend${desc ? ` title="${esc(desc.split('\n\n')[0])}"` : ''}>${esc(key)}</legend>
         <div class="form-grid">${Object.entries(n.properties).map(([k, sub]) => formFieldHTML([key, k], schemaNode(schema, sub))).join('')}</div></fieldset>`);
     } else general.push(formFieldHTML([key], n));
   }
   const rest = Object.keys(doc).filter(k => !FORM_BLOCKS.includes(k) && k !== 'schema_version');
   return blocks.join('') + (general.length ? `<fieldset class="set-block"><legend>results</legend><div class="form-grid">${general.join('')}</div></fieldset>` : '')
-    + `<p class="set-applies" style="margin:4px 0 0">An empty field is left out of the file, so talk-bench's default applies. ${rest.length
-      ? `This file also sets <span class="mono">${rest.map(esc).join(', ')}</span> — edit ${rest.length === 1 ? 'it' : 'them'} in the YAML view.`
-      : 'defaults, agent, custom_scenarios and custom_domains are edited in the YAML view.'}</p>`;
+    + (rest.length ? `<p class="set-applies" style="margin:4px 0 0">This file also sets <span class="mono">${rest.map(esc).join(', ')}</span> — edit ${rest.length === 1 ? 'it' : 'them'} in the YAML view.</p>` : '');
 }
 
 function formFieldHTML(path, n) {
   const pk = path.join('.'), kind = fieldKind(n), id = 'sf-' + path.join('-');
   if (kind === 'object') {
-    return `<div class="set-sub"><div class="set-sub-h">${esc(path.at(-1))}</div>${FIELD_HELP[pk] ? `<div class="help" style="font-size:11.5px;color:var(--muted)">${esc(FIELD_HELP[pk])}</div>` : ''}
+    return `<div class="set-sub"><div class="set-sub-h"${FIELD_HELP[pk] ? ` title="${esc(FIELD_HELP[pk])}"` : ''}>${esc(path.at(-1))}</div>
       <div class="form-grid">${Object.entries(n.properties).map(([k, sub]) => formFieldHTML([...path, k], schemaNode(setState.data.schema, sub))).join('')}</div></div>`;
   }
   const orig = docAt(setState.data.doc, path);
@@ -7315,19 +7309,19 @@ async function renderProvision(params) {
   const lock = d.local ? '' : ` disabled title="${esc(setLocalNote(d))}"`;
   setView(`<div id="provPage">
     <div class="page-head"><h2>Provision</h2>
-      <div class="muted" style="font-size:13px;margin-top:4px">Create a Talkdesk Autopilot agent system from a talk-bench-talkdesk template, then point an agent config at it — the README's Step 3, without the terminals. Runs in <span class="mono">${esc(d.root)}</span>.</div></div>
+      </div>
     ${d.local ? '' : `<div class="notice warn" style="margin:0 0 14px">${d.admin_note ? `Read-only here: ${esc(d.admin_note)}` : 'Read-only here: servers and provisioning can only be started on the Mac that runs the viewer (open it at localhost).'}</div>`}
     <div class="card">
       <h3 class="step-h"><span class="step-n">1</span>MCP servers</h3>
-      <p class="muted" style="font-size:12.5px;margin:6px 0 12px">The agent's tools call a talkdesk-mcp-server, so the one its agent system names has to be up when you provision and while tests run; its <span class="mono">--source</span> / <span class="mono">--domain</span> must match the test's. Run as many as you need side by side, one port each — one per domain is enough, since a server keeps every conversation's DB apart. The local platform calls <span class="mono">http://localhost:&lt;port&gt;</span>; QA/STG need the public <span class="mono">--ngrok</span> URL (one tunnel at a time). The port is baked into the agent system at provision, so start a server on the port its tools call.</p>
+      <p class="muted" style="font-size:12.5px;margin:6px 0 12px">Keep a server up on the port the agent system's tools call, for the test's source and domain. QA/STG need the ngrok URL.</p>
       <div class="table-wrap jobs-wrap"><table id="mcpTable" style="min-width:760px"><thead><tr><th>Serves</th><th>Port</th><th>URL</th><th>Used by</th><th>Up</th><th></th></tr></thead><tbody id="mcpRows"></tbody></table></div>
       <div class="empty" id="mcpEmpty" hidden>No talkdesk-mcp-server is running.</div>
       <h4 style="font-size:13px;margin:16px 0 0">Start another server</h4>
       <div class="form-grid">
-        <div class="field"><label for="mcpSource">--source</label><select id="mcpSource">${Object.keys(d.domains).map(s => `<option>${esc(s)}</option>`).join('')}</select></div>
-        <div class="field"><label for="mcpDomain">--domain</label><select id="mcpDomain"></select></div>
-        <div class="field"><label for="mcpPort">--port</label><input id="mcpPort" type="number" min="1024" max="65535" value="${d.next_port || 3030}"></div>
-        <div class="field"><label>Tunnel</label><label class="check" style="padding-top:7px"><input type="checkbox" id="mcpNgrok"> --ngrok <span class="muted">(QA/STG only)</span>${d.has_ngrok_token ? '' : ' <span class="muted">— no NGROK_AUTHTOKEN in .env</span>'}</label></div>
+        <div class="field"><label for="mcpSource">Source</label><select id="mcpSource">${Object.keys(d.domains).map(s => `<option>${esc(s)}</option>`).join('')}</select></div>
+        <div class="field"><label for="mcpDomain">Domain</label><select id="mcpDomain"></select></div>
+        <div class="field"><label for="mcpPort">Port</label><input id="mcpPort" type="number" min="1024" max="65535" value="${d.next_port || 3030}"></div>
+        <div class="field"><label>Tunnel</label><label class="check" style="padding-top:7px"><input type="checkbox" id="mcpNgrok"> ngrok <span class="muted">(QA/STG only)</span>${d.has_ngrok_token ? '' : ' <span class="muted">— no NGROK_AUTHTOKEN in .env</span>'}</label></div>
       </div>
       <div class="actions-row"><button class="btn" type="button" id="mcpStart"${lock}>${ICONS.play} Start server</button><span class="muted" style="font-size:12.5px" id="mcpStatus"></span></div>
       <div class="mcp-url">TALKDESK_MCP_URL in .env <span class="mono">${esc(d.mcp_url || 'not set')}</span>${d.mcp_url ? `<button class="navbtn" type="button" id="mcpCheck"${lock}>Check</button>` : ''}<span id="mcpCheckOut"></span>
@@ -7337,9 +7331,9 @@ async function renderProvision(params) {
     </div>
     <div class="card">
       <h3 class="step-h"><span class="step-n">2</span>Provision an agent system</h3>
-      <div class="set-bar" style="margin-top:12px"><select id="provCfg" aria-label="Provisioning config"><option value="">New config…</option>${d.configs.map(c =>
+      <div class="set-bar" style="margin-top:12px"><select id="provCfg" aria-label="Provisioning config" title="samples/provision/ — the YAML talkdesk-agent reads; account, OAuth file, token URL and MCP URL fall back to .env"><option value="">New config…</option>${d.configs.map(c =>
         `<option value="${esc(c.file)}">${esc(c.file.slice(18))} — ${esc(c.agent_name || '?')}${c.platform ? ' · ' + esc(c.platform) : ''}</option>`).join('')}</select>
-        <span class="muted" style="font-size:12px">samples/provision/ — the YAML talkdesk-agent reads; account, OAuth file, token URL and MCP URL fall back to .env</span></div>
+</div>
       <div class="field"><textarea id="provYaml" rows="11" spellcheck="false" aria-label="Provisioning config YAML"></textarea></div>
       <div id="provResolved"></div>
       <div class="actions-row">
