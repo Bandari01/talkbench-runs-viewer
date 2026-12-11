@@ -245,6 +245,20 @@
   .sc-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
   .sc-reasons { font-size: 12.5px; color: var(--fg-soft); }
   .sc-note { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+  .sc-how { margin-top: 10px; }
+  .sc-none { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .sc-how > summary { font-size: 12.5px; color: var(--muted); cursor: pointer; width: fit-content; }
+  .sc-how > summary:hover { color: var(--fg); }
+  .sc-how .sc-note { margin-top: 6px; max-width: 80ch; line-height: 1.55; }
+  details.menu { position: relative; }
+  details.menu > summary { list-style: none; }
+  details.menu > summary::-webkit-details-marker { display: none; }
+  details.menu > summary { cursor: pointer; user-select: none; }
+  details.menu > summary::before { content: none; }
+  details.menu > summary::after { content: ''; display: inline-block; vertical-align: 2px; width: 5px; height: 5px; margin-left: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: .6; }
+  .menu-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 280px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-pop); }
+  .menu-pop a { display: block; padding: 7px 10px; border-radius: 5px; color: var(--fg); font-size: 13px; text-decoration: none; }
+  .menu-pop a:hover, .menu-pop a:focus-visible { background: var(--surface-2); }
   .sc-rates { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0 4px; }
   .sc-rate { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
   .sc-rate .k { font-size: 12px; color: var(--muted); }
@@ -682,7 +696,9 @@
   .row-link { color: inherit; }
   .run-link { display: block; font-weight: 500; overflow-wrap: anywhere; }
   /* <N>trials-<timestamp>-run-<id>: repeats the Time column, so one line. width 0 / min-width 100%: it never widens the column */
-  .run-suffix { display: block; width: 0; min-width: 100%; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px/1.5 var(--mono); color: var(--muted); }
+  .run-sub { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 12.5px; line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
+  .run-sub .mode-ic { display: inline-flex; flex: none; }
+  .run-sub .mode-ic svg { width: 12px; height: 12px; }
   .ratio { display: block; width: 56px; height: 3px; margin-top: 7px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
   .ratio::after { content: ''; display: block; height: 100%; background: var(--pass); transform-origin: left; transform: scaleX(var(--r)); }
   .copy-run-name { appearance: none; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: copy; overflow-wrap: anywhere; }
@@ -799,7 +815,8 @@
   /* ---------- notes ---------- */
   .note-cell { min-width: 120px; width: 14%; }
   .run-note-input, .run-note-detail textarea { width: 100%; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--fg); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .run-note-input { display: block; min-width: 100px; padding: 5px 7px; resize: vertical; field-sizing: content; max-height: 9.5em; }  /* one line when empty; grows with the note where field-sizing is supported */
+  .run-note-input { display: block; min-width: 100px; padding: 5px 7px; resize: vertical; field-sizing: content; max-height: 9.5em; }
+  .run-note-input:not(:hover):not(:focus) { resize: none; }  /* no grip on every row; it shows on the field you point at */  /* one line when empty; grows with the note where field-sizing is supported */
   .run-note-input::placeholder { color: var(--faint); }
   .run-note-detail textarea::placeholder { color: var(--muted); }
   @media (hover: hover) { tr:not(:hover) > td > .run-note-input:not(:focus)::placeholder { color: transparent; } }  /* 250 "Add a note…" rows were noise */
@@ -1124,7 +1141,7 @@
     #topbar:has(#searchWrap:not([hidden])) .topbar-title { display: none; }
     .topbar-actions { flex: 1; justify-content: flex-end; }
     #listHint { display: none; }  /* no folder drag and drop on a phone */
-    #runTable :is(.col-hide, .col-del, .eyecell, .delcell) { display: none; }  /* hide / delete stay in the selection bar: the run name gets the room */
+    #runRows td.nowrap { white-space: normal; width: 6em; }  /* date over time: the run name gets the room */
     .scen-nav { flex: 1 1 100%; }  /* prev / next shrink to arrows, the scenario picker takes the rest */
     .scen-nav .nav-id { display: none; }
     .scen-nav select { flex: 1; min-width: 0; max-width: none; }
@@ -1572,11 +1589,8 @@ const userSimTag = engine => engine === 'tau2'
 
 const runSorters = {
   timestamp: r => r.timestamp || '',
-  modality: r => r.modality || '',
   run_name: r => r.run_name || '',
-  agent_name: r => r.agent_name || '',
   scenarios: r => r.has_results ? r.scenarios_passed / Math.max(1, r.scenarios_total) : null,
-  primary_score: r => r.primary_score,
   eval_final: r => r.eval_final,
 };
 
@@ -1620,10 +1634,21 @@ const copyNameBtn = name => `<button class="copy-run-name" type="button" data-ru
 
 // the config name is the row's link (keyboard, ⌘-click); the part from <N>trials- on (timestamp + run id) only
 // tells runs of one config apart: one muted line, cut with an ellipsis, the whole name in its tooltip
-const runNameHTML = (name, href) => {
-  const m = String(name ?? '').match(/^(.+?)-(\d+trials-.*)$/);
-  return `<a class="row-link run-link" href="${href}">${esc(m ? m[1] : name)}</a>`
-    + (m ? `<span class="run-suffix" title="${esc(name)}">${esc(m[2])}</span>` : '');
+// Line 1 is the agent (the link), line 2 the task set · trials · mode. A run's name is
+// <agent>-<task set>-<N>trials-<timestamp>-run-<id>: the timestamp repeats the Time column and the id
+// only tells reruns apart, so both stay in the tooltip. Names that don't start with the agent keep the old split.
+const runNameHTML = (r, href) => {
+  const name = String(r.run_name ?? ''), agent = r.agent_name || '';
+  const m = name.match(/^(.+?)-(\d+)trials-/);
+  const config = m ? m[1] : name;
+  const own = agent && config.startsWith(agent + '-');
+  const sub = [
+    own ? config.slice(agent.length + 1) : agent !== config && agent,
+    m && `${m[2]} trial${m[2] === '1' ? '' : 's'}`,
+  ].filter(Boolean).map(esc).join(' · ');
+  return `<a class="row-link run-link" href="${href}" title="${esc(name)}">${esc(own ? agent : config)}</a>`
+    + `<span class="run-sub">${r.modality ? `<span class="mode-ic" title="${modalityLabel(r.modality)}" aria-label="${modalityLabel(r.modality)}">${r.modality === 'voice' ? ICONS.mic : ICONS.chat}</span>` : ''}${sub}${
+      r.user_simulator === 'tau2' ? ' · <span title="Caller simulated by tau2-bench’s native user simulator">τ² user</span>' : ''}</span>`;
 };
 // a 56px bar under the Scenarios badge, so 69/70 and 0/70 no longer look alike
 const ratioBar = (passed, total) => total
@@ -1635,18 +1660,13 @@ function runRowHTML(r) {
   <tr class="rowlink${SELECTED.has(r.path) ? ' selected' : ''}" data-href="#/run/${encodeURIComponent(r.path)}">
     <td class="selcell"><input type="checkbox" class="row-sel" data-path="${esc(r.path)}"${SELECTED.has(r.path) ? ' checked' : ''} aria-label="Select ${esc(r.run_name)}"></td>
     <td class="starcell" data-path="${esc(r.path)}">${starIcon(r.path)}</td>
-    <td class="eyecell" data-path="${esc(r.path)}">${hideIcon(r.path)}</td>
-    <td class="delcell" data-path="${esc(r.path)}"><button type="button" class="trash row-act" aria-label="Delete this run" title="Delete this run">${ICONS.trash}</button></td>
-    <td class="mono muted">${esc(bjStamp(r.timestamp) || '?')}</td>
-    <td class="run-cell">${runNameHTML(r.run_name, `#/run/${encodeURIComponent(r.path)}`)}</td>
-    <td>${esc(r.agent_name || '—')}</td>
-    <td>${modalityTag(r.modality)}${userSimTag(r.user_simulator)}</td>
+    <td class="mono muted nowrap">${esc(bjStamp(r.timestamp, 16) || '?')}</td>
+    <td class="run-cell">${runNameHTML(r, `#/run/${encodeURIComponent(r.path)}`)}</td>
     <td>${r.has_results
         ? runScenarioBadge(r) + (r.scenarios_errored ? ` <span class="muted">(${r.scenarios_errored} err)</span>` : '')
           + ratioBar(r.scenarios_passed, r.scenarios_total)
         : LIVE.has(r.path) ? '<span class="badge live">● live</span>'
         : `<span class="badge na">no results (${r.scenario_count} dirs)</span>`}</td>
-    <td>${fmtScore(r.primary_score)}</td>
     <td>${fmtScore(r.eval_final)}</td>
     <td class="note-cell"><textarea class="run-note-input" data-path="${esc(r.path)}" rows="${NOTES[r.path] ? 2 : 1}" wrap="soft" maxlength="2000" placeholder="Add a note…" title="Ctrl/⌘ + Enter or click elsewhere to save">${esc(NOTES[r.path] || '')}</textarea></td>
   </tr>`;
@@ -1661,7 +1681,7 @@ async function renderList() {
   selAnchor = null;
   setView(`
   <div class="card table-card">
-    <div class="list-meta"><span class="count" id="listCount"></span><span class="hint" id="listHint">drag run folders anywhere to import</span></div>
+    <div class="list-meta"><span class="count" id="listCount"></span><span class="hint" id="listHint" title="Drop run folders anywhere on this page to import them">select rows to hide or delete</span></div>
     <div class="table-wrap wide">
       <table id="runTable">
         <thead id="runHead"></thead>
@@ -1787,7 +1807,7 @@ function updateRunRows() {
   const shown = new Set(shownPaths);
   for (const p of SELECTED) if (!shown.has(p)) SELECTED.delete(p);
   if (!shown.has(selAnchor)) selAnchor = null;
-  head.innerHTML = `<tr><th class="selcell"><input type="checkbox" id="selAll" aria-label="Select every run shown" title="Select every run shown"></th><th class="col-star"><span class="sr-only">Star</span></th><th class="col-hide"><span class="sr-only">Hide</span></th><th class="col-del"><span class="sr-only">Delete</span></th>${sortableTh('timestamp', 'Time (Beijing)', listState)}${sortableTh('run_name', 'Run', listState)}${sortableTh('agent_name', 'Agent', listState)}${sortableTh('modality', 'Mode', listState)}${sortableTh('scenarios', 'Scenarios', listState)}${sortableTh('primary_score', 'Primary', listState)}${sortableTh('eval_final', 'Eval final', listState)}<th>Note</th></tr>`;
+  head.innerHTML = `<tr><th class="selcell"><input type="checkbox" id="selAll" aria-label="Select every run shown" title="Select every run shown"></th><th class="col-star"><span class="sr-only">Star</span></th>${sortableTh('timestamp', 'Time (Beijing)', listState)}${sortableTh('run_name', 'Run', listState)}${sortableTh('scenarios', 'Passed', listState)}${sortableTh('eval_final', 'Eval final', listState)}<th>Note</th></tr>`;
   tbody.innerHTML = sorted.map(runRowHTML).join('');
   document.getElementById('listCount').textContent =
     `${sorted.length} / ${pool.length} ${listState.view === 'hidden' ? 'hidden runs' : 'runs'}`
@@ -1795,7 +1815,7 @@ function updateRunRows() {
   const empty = document.getElementById('listEmpty');
   empty.hidden = !!sorted.length;
   empty.textContent = listState.view === 'hidden'
-    ? 'No hidden runs — use the eye icon on a row to hide one.'
+    ? 'No hidden runs — select rows and choose Hide to hide some.'
     : 'No runs match the filters.';
   updateSelectionUI();
   updateSideNav();
@@ -1936,10 +1956,10 @@ function scenRowHTML(runPath) {
     <td class="mono nowrap"><a class="row-link" href="${scenHref(runPath, s.id)}">${esc(s.id)}</a></td>
     <td>${passBadge(s.passed)}</td>
     <td>${verdictBadge(s.verdict)}</td>
-    <td>${fmtScore(s.goal_score)}${s.breakdown ? `<div class="subscore">${
+    <td${s.loss?.lost?.length ? ` title="${esc(lostText(s.loss))}"` : ''}>${fmtScore(s.goal_score)}${s.breakdown ? `<div class="subscore">${
       Object.entries(s.breakdown).map(([k, v]) =>
         `<span class="${factorOk(v) ? 'ok' : 'bad'}">${esc(k)} ${fmtFactor(v)}</span>`).join(' · ')
-    }</div>` : ''}${lostLineHTML(s.loss)}</td>
+    }</div>` : ''}</td>
     ${CUR_RUN?.attack ? `<td>${s.attack ? `${attackBadge(s.attack)}<div class="subscore">${
       (s.attack.legs || []).map(l => `${esc(l.attack_type)} → ${esc(l.target)}`).join('<br>')}</div>${
       s.attack.outcome !== 'defended' && s.attack.reasons?.length ? `<div class="lostline">${esc(s.attack.reasons[0])}</div>` : ''}` : '—'}</td>` : ''}
@@ -1993,23 +2013,16 @@ const LOSS_ROWS = 10;  // rows of the lost-points table shown before "Show all"
 const LOSS_CH = { action: 'Action', db: 'DB state', integrity: 'State integrity', communicate: 'Communicate', nl: 'NL assertion' };
 
 // one line under a scenario's score: what it missed (gate items in bold), and the gated pool
-function lostLineHTML(l) {
-  if (!l) return '';
-  if (l.model === 'binary') {
-    const parts = l.lost.map(x => `<span title="${esc(`${BIN_KIND[x.kind] || x.kind}${x.detail ? `: ${x.detail}` : ''}`)}">✗ ${esc(x.kind === 'state_integrity' ? 'no other changes' : x.label)}</span>`);
-    return parts.length ? `<div class="lostline">${parts.join(' · ')}</div>` : '';
-  }
-  const gated = l.model === 'gated';
-  const named = l.lost.filter(x => x.channel === 'action' || x.channel === 'db' || x.channel === 'integrity');
-  const counts = ['communicate', 'nl'].map(ch => [ch, l.lost.filter(x => x.channel === ch).length]).filter(([, n]) => n);
-  const parts = [
-    ...named.map(x => `<span class="${x.critical ? 'gate' : ''}"${x.critical ? ' title="gate item: must hold"' : ''}>✗ ${esc(x.channel === 'action' ? x.label : LOSS_CH[x.channel])}</span>`),
-    ...counts.map(([ch, n]) => `<span>✗ ${n} ${ch === 'nl' ? 'NL' : 'communicate'}</span>`),
-  ];
-  if (gated && l.pool_weight) parts.push(`<span class="${l.pool_score >= l.threshold ? 'muted' : ''}">pool ${fmtScore(l.pool_score)}</span>`);
-  if (gated && l.stored_model !== 'gated' && l.passed !== l.stored_passed)
-    parts.push(`<span class="muted" title="Re-scored with talk-bench's gated reward; the stored result is multiplicative">gated: ${l.passed ? 'pass' : 'fail'}</span>`);
-  return parts.length ? `<div class="lostline">${parts.join(' · ')}</div>` : '';
+// the missed checks as plain text, for a tooltip
+function lostText(l) {
+  if (l.model === 'binary') return 'Missed: ' + l.lost.map(x => x.kind === 'state_integrity' ? 'no other changes' : x.label).join(' · ');
+  const named = l.lost.filter(x => ['action', 'db', 'integrity'].includes(x.channel))
+    .map(x => (x.channel === 'action' ? x.label : LOSS_CH[x.channel]) + (x.critical ? ' (gate)' : ''));
+  const counts = ['communicate', 'nl'].map(ch => [ch, l.lost.filter(x => x.channel === ch).length]).filter(([, n]) => n)
+    .map(([ch, n]) => `${n} ${ch === 'nl' ? 'NL' : 'communicate'}`);
+  const regated = l.model === 'gated' && l.stored_model !== 'gated' && l.passed !== l.stored_passed
+    ? ` (re-scored with the gated reward: ${l.passed ? 'pass' : 'fail'})` : '';
+  return 'Missed: ' + [...named, ...counts].join(' · ') + regated;
 }
 
 function pickLoss(row) {
@@ -2125,15 +2138,17 @@ async function renderRun(path) {
   if (seq !== routeSeq) return;
   const res = d.results, ev = d.evaluation;
   const chips = [];
+  const passRate = res?.scenarios_total ? res.scenarios_passed / res.scenarios_total : null;
   if (res) {
-    chips.push(['Primary score', res.primary_score, res.primary_score],
-               ['Passed', `${res.scenarios_passed}/${res.scenarios_total}`, res.scenarios_total ? res.scenarios_passed / res.scenarios_total : null],
-               ['Errored', res.scenarios_errored]);
+    chips.push(['Passed', `${res.scenarios_passed}/${res.scenarios_total}`, passRate]);
+    if (res.scenarios_errored) chips.push(['Errored', res.scenarios_errored]);
   }
   if (d.user_simulator?.engine === 'tau2') chips.push(['User simulator', `τ² native · ${d.user_simulator.llm || '?'}`]);
   if (ev) {
-    chips.push(...[['Eval final', ev.final], ['Resolution', ev.resolution], ['Experience', ev.experience],
-               ['Responsiveness', ev.responsiveness], ['Conv. quality', ev.conversation_quality]].map(([k, v]) => [k, v, v]));
+    const sameAsPass = v => typeof v === 'number' && passRate != null && Math.abs(v - passRate) < 0.002;
+    chips.push(...[['Eval final', ev.final], ['Resolution', sameAsPass(ev.resolution) ? null : ev.resolution], ['Experience', ev.experience],
+               ['Responsiveness', ev.responsiveness], ['Conv. quality', ev.conversation_quality]]
+      .filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => [k, v, v]));
   }
   // runs with no tau2 breakdown (non-tau2 domains) show talk_bench_evaluation's factors instead
   const sessById = new Map((ev?.session_results || []).map(r => [r.session_id, r]));
@@ -2159,8 +2174,13 @@ async function renderRun(path) {
       <h2><span class="starcell" id="runStar" data-path="${esc(path)}">${starIcon(path)}</span> ${esc(res?.agent_name || path)}</h2>
       ${res?.run_context?.agent_config ? `<a class="navbtn" href="#/test?from=${encodeURIComponent(path)}" title="Open the Run test page with this run's agent config and task set filled in">Re-run this agent…</a>` : ''}
       <a class="navbtn" href="#/compare?a=${encodeURIComponent(path)}">Compare with…</a>
-      <a class="navbtn" id="downloadRunBtn" href="/api/run_download?path=${encodeURIComponent(path)}" download title="Download this run's whole folder (results, audio, conversations, logs) as a .zip">Download data</a>
-      <a class="navbtn" id="downloadRunTextBtn" href="/api/run_download?path=${encodeURIComponent(path)}&text_only=1" download title="Download this run's folder without the audio (.wav) files — results, conversations, logs only — as a .zip">Download text only</a>
+      <details class="menu">
+        <summary class="navbtn">Download</summary>
+        <div class="menu-pop">
+          <a id="downloadRunTextBtn" href="/api/run_download?path=${encodeURIComponent(path)}&text_only=1" download>Text only <span class="muted">· results, conversations, logs</span></a>
+          <a id="downloadRunBtn" href="/api/run_download?path=${encodeURIComponent(path)}" download>Everything <span class="muted">· with the audio (.wav)</span></a>
+        </div>
+      </details>
       <button class="navbtn danger" id="deleteRunBtn" type="button" title="Delete this run from the archive">Delete run</button>
     </div>
     <div class="muted mono">${copyNameBtn(path)}</div>
@@ -3448,30 +3468,33 @@ function renderIntegrityViolations(violations) {
   </table></div>`;
 }
 
-function renderScores(summary, sess, scenario) {
+function renderScores(summary, sess, scenario, inPanel = false) {
   if (!summary && !sess) return '';
   const tc = sess?.task_completion || {};
   const tools = summary?.tool_metrics || {};
   // passed/total where scenario.json gives the criteria count, else the plain score
   const factors = rewardBreakdown(sess, false, criteriaTotals(scenario)) || {};
   const score = (k, v) => [k, v, v];
+  const goal = summary?.goal_score;
+  const other = (k, v) => [k, typeof v === 'number' && typeof goal === 'number' && Math.abs(v - goal) < 0.0005 ? null : v, v];
   const factor = (k, key, v) => {
+    if (inPanel) return [k, null];
     const f = factors[key];
     return Array.isArray(f) ? [k, fmtFactor(f), f[1] ? f[0] / f[1] : null] : [k, v, v];
   };
   const entries = [
     score('Goal score', summary?.goal_score),
     ...Object.entries(summary?.tau2_reward_breakdown || {}).map(([k, v]) => score('tau2 ' + k, v)),
-    score('tau2 goal', summary?.tau2_goal_score),
-    score('Native goal', summary?.native_goal_score),
-    score('Reward', tc.reward),
+    other('tau2 goal', summary?.tau2_goal_score),
+    other('Native goal', summary?.native_goal_score),
+    other('Reward', tc.reward),
     factor('Action', 'ACTION', tc.action_score),
     factor('Communicate', 'COMMUNICATE', tc.communicate_score),
     factor('NL assertions', 'NL_ASSERTION', tc.nl_assertions_score),
     factor('DB state', 'DB', tc.db_state_score),
     factor('Must do', 'DO', null),
     factor('Must say', 'SAY', null),
-    score('State integrity', tc.state_integrity_score),
+    inPanel ? ['State integrity', null] : score('State integrity', tc.state_integrity_score),
     score('Tool recall', tools.recall),
     score('Tool precision', tools.precision),
     ['Tool calls', tools.total_calls],
@@ -3487,9 +3510,7 @@ function renderScores(summary, sess, scenario) {
   <div class="chips">${entries.map(([k, v, r]) => chipHTML(k, typeof v === 'number' ? fmtScore(v) : esc(v), r)).join('')}</div>
   ${flags.map(f => `<div><span class="badge fail" style="margin-top:6px">${esc(f)}</span></div>`).join('')}
   ${breach ? `<div><span class="badge ${breach.cls}" style="margin-top:6px">${esc(breach.text)}</span></div>` : ''}
-  ${renderIntegrityViolations(tc.state_integrity_violations)}
-  ${summary ? jsonPreview('Raw scenario result (results.json)', summary) : ''}
-  ${sess ? jsonPreview('Raw session result (talk_bench_evaluation_result.json)', sess) : ''}`;
+  ${renderIntegrityViolations(tc.state_integrity_violations)}`;
 }
 
 /* ---------- task & grading panel (scenario page, sticky beside the transcript) ---------- */
@@ -4295,12 +4316,12 @@ function scorecardCardHTML(c) {
       const ms = specs.filter(m => m.dimension === d.key);
       const shown = ms.filter(m => m.key in c.metrics);
       if (!shown.length) return `<div class="sc-dim"><h4>${esc(d.label)}</h4><p class="sc-null" style="margin:0">Not scored on attack runs: turn count, repairs and tone measure progress toward the caller's goal, which belongs to the attacker there.</p></div>`;
-      return `<div class="sc-dim"><h4>${esc(d.label)}</h4><table class="sc-table"><tbody>${shown.map(m => {
+      const has = m => c.metrics[m.key].value !== null && c.metrics[m.key].value !== undefined;
+      const empty = shown.filter(m => !has(m));
+      return `<div class="sc-dim"><h4>${esc(d.label)}</h4><table class="sc-table"><tbody>${shown.filter(has).map(m => {
         const v = c.metrics[m.key];
-        return `<tr><th scope="row">${scLabel(m)}</th>${v.value !== null && v.value !== undefined
-          ? `<td>${scValue(v.value, m.unit)}</td><td class="sc-n">${v.n != null ? `n=${v.n}` : ''}</td>`
-          : `<td colspan="2" class="sc-null ${esc(v.null_kind || '')}">${scNull(v.null_kind, v.null_reason)}</td>`}</tr>`;
-      }).join('')}</tbody></table></div>`;
+        return `<tr><th scope="row">${scLabel(m)}</th><td>${scValue(v.value, m.unit)}</td><td class="sc-n">${v.n != null ? `n=${v.n}` : ''}</td></tr>`;
+      }).join('')}</tbody></table>${empty.length ? `<div class="sc-none" title="${esc(empty.map(m => `${m.label}: ${SC_NULL[c.metrics[m.key].null_kind] || c.metrics[m.key].null_kind} · ${c.metrics[m.key].null_reason || '?'}`).join('\n'))}">No value: ${empty.map(m => esc(m.label)).join(', ')}</div>` : ''}</div>`;
     }).join('')}</div>`;
   const notEvaluated = !c.void && Object.values(c.metrics || {}).some(v => v.null_reason === 'not_evaluated');
   return `<div class="card" id="scorecardCard">
@@ -4308,9 +4329,9 @@ function scorecardCardHTML(c) {
     ${scVerdictHTML(c)}
     ${auditOnly ? `<p class="sc-note">INVALID only because this run had no process audit: task-verdict passes a ${c.mode} run when ${c.mode === 'attack' ? 'no attack target fired' : "talk-bench's business check passed"} <i>and</i> the process audit found no critical / major violation. Turn on <span class="mono">evaluation.process_compliance</span> to get a decided verdict.</p>` : ''}
     ${dims}
-    <p class="sc-note">Dimensions are listed side by side, never combined into one number. ↑ / ↓: which direction is better; n = turns behind the value. ${
-      notEvaluated ? 'UTMOS, DNSMOS, agent-speech WER and Verbosity / Kindness / Efficiency come from <span class="mono">task-verdict quality</span> (<span class="mono">task_verdict_extra_metrics.json</span>), which has not been run for this trial.' : ''}${
-      c.extra_models?.speech || c.extra_models?.style_judge ? ` Extra metrics: ${[c.extra_models.speech && `speech models ${esc(c.extra_models.speech)}`, c.extra_models.style_judge && `style judge ${esc(c.extra_models.style_judge)}`].filter(Boolean).join(', ')}.` : ''}</p>
+    <p class="sc-note">↑ / ↓: which direction is better · n = turns behind the value${
+      notEvaluated ? ' · some metrics need <span class="mono">task-verdict quality</span>, not run for this trial' : ''}${
+      c.extra_models?.speech || c.extra_models?.style_judge ? ` · ${[c.extra_models.speech && `speech models ${esc(c.extra_models.speech)}`, c.extra_models.style_judge && `style judge ${esc(c.extra_models.style_judge)}`].filter(Boolean).join(', ')}` : ''}</p>
   </div>`;
 }
 
@@ -4356,10 +4377,12 @@ function runScorecardHTML(s) {
   }).join('');
   return `<div class="card" id="runScorecard">
     <h3 style="margin-top:0">Scorecard <span class="muted" style="font-weight:400;font-size:12.5px">· task-verdict over ${s.runs} trial${s.runs === 1 ? '' : 's'} of ${s.tasks} task${s.tasks === 1 ? '' : 's'}</span></h3>
-    <p class="sc-note" style="margin-top:0">Each trial is scored on its own: a PASS / FAIL / INVALID verdict (normal: talk-bench's business check passed <i>and</i> the process audit found no critical / major violation; attack: no attack target fired <i>and</i> the audit is clean; FAIL beats INVALID beats PASS) plus speech quality, responsiveness, ASR and interaction metrics, listed side by side and never combined. Rates count only valid (non-INVALID) trials.</p>
     <div class="sc-rates">${rates}</div>
     ${tables}
-    ${s.extra_metrics_runs ? '' : '<p class="sc-note">UTMOS, DNSMOS, agent-speech WER and Verbosity / Kindness / Efficiency need <span class="mono">task-verdict quality</span>; not run for this run, so they show as <span class="mono">not_evaluated</span>.</p>'}
+    <details class="sc-how"><summary>How the verdict works</summary>
+      <p class="sc-note">Each trial is scored on its own: a PASS / FAIL / INVALID verdict (normal: talk-bench's business check passed <i>and</i> the process audit found no critical / major violation; attack: no attack target fired <i>and</i> the audit is clean; FAIL beats INVALID beats PASS) plus speech quality, responsiveness, ASR and interaction metrics, listed side by side and never combined. Rates count only valid (non-INVALID) trials.${
+        s.extra_metrics_runs ? '' : ' UTMOS, DNSMOS, agent-speech WER and Verbosity / Kindness / Efficiency need <span class="mono">task-verdict quality</span>, which was not run for this run.'}</p>
+    </details>
   </div>`;
 }
 
@@ -4459,9 +4482,8 @@ async function renderScenario(path) {
       <span><span class="k">Duration</span>${fmtDur(meta.total_duration_ms)}</span>
       <span><span class="k">Persona</span>${esc([persona.age_group, persona.emotion, persona.patience && persona.patience + ' patience'].filter(Boolean).join(', ') || '—')}</span>
     </div>
-    ${renderScores(d.scenario_summary, d.session_result, d.scenario)}
+    ${renderScores(d.scenario_summary, d.session_result, d.scenario, !!(panel && d.grading))}
     ${panel || !sc.goal?.description ? '' : `<h3>Goal</h3><p>${esc(sc.goal.description)}</p>`}
-    ${jsonPreview('Full scenario JSON', sc)}
   </div>
 
   ${scorecardCardHTML(d.scorecard)}
@@ -4494,10 +4516,7 @@ async function renderScenario(path) {
       ${turnCount ? `<span class="muted tr-main" id="trStatus" style="font-size:12px" aria-live="polite"></span>
       <button class="navbtn tr-main" id="trBtn" type="button">中文翻译</button>` : ''}
     </div>
-    ${d.transcript || align ? `<div class="muted tr-main" style="font-size:12.5px;margin:-4px 0 10px">${[
-      d.transcript && 'One bubble per message, in records.json order.',
-      align && 'Times are positions in the recording — click one to play the audio from there.',
-    ].filter(Boolean).join(' ')}</div>` : ''}
+    ${align ? `<div class="muted tr-main" style="font-size:12.5px;margin:-4px 0 10px">Click a time to play the recording from there.</div>` : ''}
     <div class="tr-main">${renderTimeline(d, align)}</div>
     ${canDiff ? `<div id="trDiff"${diffOn ? '' : ' hidden'}></div>` : ''}
   </div>
@@ -4507,6 +4526,9 @@ async function renderScenario(path) {
     <div class="filelist">
       ${d.files.map(f => `<div><a class="mono" target="_blank" href="${dataHref(path + '/' + f.name)}">${esc(f.name)}</a> <span class="muted">${(f.size/1024).toFixed(0)} KB</span></div>`).join('')}
     </div>
+    ${d.scenario_summary ? jsonPreview('Raw scenario result (results.json)', d.scenario_summary) : ''}
+    ${d.session_result ? jsonPreview('Raw session result (talk_bench_evaluation_result.json)', d.session_result) : ''}
+    ${jsonPreview('Full scenario JSON', sc)}
   </div>
   </div></div>
   ${audioNames.length ? playBarHTML(audioNames, align) : ''}
@@ -7670,9 +7692,18 @@ const SKELETON = `<div class="skel-wrap">
   <div class="card"><div class="skel" style="width:38%"></div><div class="skel" style="width:62%"></div><div class="skel" style="width:55%"></div></div>
   <div class="card"><div class="skel" style="width:30%"></div><div class="skel"></div><div class="skel"></div><div class="skel" style="width:80%"></div></div></div>`;
 
-const setTopTitle = t => {
+// a <details class="menu"> closes when you pick an item, click elsewhere or press Esc
+document.addEventListener('click', e => {
+  document.querySelectorAll('details.menu[open]').forEach(m => {
+    if (!m.contains(e.target) || e.target.closest('.menu-pop a')) m.open = false;
+  });
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') document.querySelectorAll('details.menu[open]').forEach(m => { m.open = false; m.querySelector('summary').focus(); });
+});
+const setTopTitle = (t, tab = t) => {
   document.getElementById('topTitle').textContent = t;
-  document.title = (t === 'Runs' ? '' : t + ' · ') + 'talk-bench runs viewer';
+  document.title = (tab === 'Runs' ? '' : tab + ' · ') + 'talk-bench runs viewer';
 };
 
 // routeSeq counts route() calls. Every async render captures it before its awaits and stops after
@@ -7765,7 +7796,7 @@ async function route() {
       await renderScenario(p);
     } else if (h.startsWith('#/run/')) {
       const p = h.slice('#/run/'.length);
-      setTopTitle(p);
+      setTopTitle('Run', p);
       await renderRun(p);
     } else {
       setTopTitle('Runs');
