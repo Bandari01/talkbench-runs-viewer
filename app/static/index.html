@@ -279,6 +279,13 @@
   .llm-call details.llm-fold { margin: 6px 0; }
   .llm-call details.llm-fold > summary { font-weight: 600; padding: 2px 0; }
   .llm-call details.llm-fold[open] > summary { margin-bottom: 4px; }
+  /* an open section's header sticks under the topbar (and the task bar, when that stacks on top) while
+     its body scrolls past, so a long prompt can be folded from anywhere inside it; nested sections stack
+     one header lower */
+  .llm-call details > summary { position: sticky; z-index: 2; background: var(--surface-2); top: var(--llm-stick); padding: 2px 0; line-height: 20px; }  /* 24px: the step below */
+  .llm-call { --llm-stick: var(--td-top, var(--topbar-h)); }
+  .llm-call details details > summary { top: calc(var(--llm-stick) + 24px); }
+  .llm-call details details details > summary { top: calc(var(--llm-stick) + 48px); }
   .llm-msg .who { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .llm-msg pre { margin: 2px 0 0; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 6px; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; font-size: 12px; }
   .llm-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin: 10px 0; }  /* all eight in one row beside the panel */
@@ -393,9 +400,9 @@
   .td-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin: 0 0 6px; }
   .td-tools label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
   .td-row { display: grid; grid-template-columns: minmax(0, 1fr) 104px minmax(0, 1fr); column-gap: 10px; border-bottom: 1px solid var(--border-soft); }
-  .td-head { font-size: 12px; font-weight: 600; color: var(--fg-soft); border-bottom: 1px solid var(--border); position: sticky; top: var(--topbar-h); background: var(--surface); z-index: 1; }
-  .scen-layout:not(.no-panel) .td-head { top: calc(var(--topbar-h) + 52px); }  /* under the task & grading bar (8px gap, 44px tall) */
-  @container scen (min-width: 1000px) { .scen-layout:not(.no-panel) .td-head { top: var(--topbar-h); } }
+  .td-head { font-size: 12px; font-weight: 600; color: var(--fg-soft); border-bottom: 1px solid var(--border); position: sticky; top: var(--td-top, var(--topbar-h)); background: var(--surface); z-index: 1; }
+  .scen-layout:not(.no-panel) { --td-top: calc(var(--topbar-h) + 52px); }  /* under the task & grading bar (8px gap, 44px tall) */
+  @container scen (min-width: 1000px) { .scen-layout:not(.no-panel) { --td-top: var(--topbar-h); } }
   .td-head > div { padding: 6px 0; }
   .td-head .muted { font-weight: 400; }
   .td-cell, .td-mid { padding: 8px 0; min-width: 0; }
@@ -2392,6 +2399,16 @@ function llmRecordHTML(r) {
       ${respHTML('平台收到的响应')}${usage}${promptFold}</details>`;
   return `${head}${respHTML('Response')}${promptFold}${usage}`;
 }
+
+// Folding a section whose header was stuck (its top scrolled away) would leave the reader far below it:
+// bring the folded header back to where it was stuck.
+document.addEventListener('toggle', e => {
+  const det = e.target;
+  if (det.open || det.tagName !== 'DETAILS' || !det.closest('.llm-call')) return;
+  const stuckAt = parseFloat(getComputedStyle(det.querySelector(':scope > summary')).top);
+  const top = det.getBoundingClientRect().top;
+  if (Number.isFinite(stuckAt) && top < stuckAt) window.scrollBy(0, top - stuckAt);
+}, true);
 
 // one listener for every timeline: fill a call's details the first time they open
 document.addEventListener('toggle', async e => {
