@@ -259,6 +259,8 @@
   .menu-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: max-content; max-width: calc(100vw - 32px); padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow-pop); }
   .menu-pop a { display: block; padding: 7px 10px; border-radius: 5px; color: var(--fg); font-size: 13px; text-decoration: none; }
   .menu-pop a:hover, .menu-pop a:focus-visible { background: var(--surface-2); }
+  .menu-pop a svg { width: 12px; height: 12px; margin-left: 2px; vertical-align: -1px; opacity: .7; }
+  .upload-slot:not([hidden]) { display: contents; }  /* its button sits in the heading's row like the others */
   .sc-rates { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0 4px; }
   .sc-rate { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
   .sc-rate .k { font-size: 12px; color: var(--muted); }
@@ -942,7 +944,7 @@
   .job-actions .navbtn.icon-only { width: 26px; padding: 0; justify-content: center; }
   .job-actions .navbtn.icon-only svg { width: 15px; height: 15px; opacity: .8; }
   .job-actions .navbtn.icon-only::after { content: none; }
-  #jobsTable .job-actions { flex-wrap: nowrap; justify-content: flex-end; }
+  :is(#jobsTable, #schedTable) .job-actions { flex-wrap: nowrap; justify-content: flex-end; }
   .job-actions :is([data-job-del], [data-sched-del]):hover { color: var(--fail); border-color: var(--fail-border); background: var(--fail-bg); }
   .menu-pop button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: 5px; background: none; color: var(--fg); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; cursor: pointer; }
   .menu-pop button svg { width: 14px; height: 14px; flex: none; color: var(--muted); }
@@ -950,8 +952,45 @@
   .menu-pop button.danger, .menu-pop button.danger svg { color: var(--fail); }
   .menu-pop button.danger:hover { background: var(--fail-bg); }
   .menu-pop button + button.danger { margin-top: 4px; box-shadow: 0 -1px 0 var(--border-soft); border-radius: 0 0 5px 5px; }
-  #jobsTable, #schedTable { min-width: 760px; }
+  /* the tests tables fit their card: long cells wrap, and a narrow card drops the button labels, then stacks each row */
+  .jobs-card { container-type: inline-size; }
+  :is(#jobsTable, #schedTable) td { padding-block: 12px; }
+  :is(#jobsTable, #schedTable) .jc-agent b { overflow-wrap: break-word; }  /* breaks at the name's hyphens; mid-word only if one part is too long */
+  :is(#jobsTable, #schedTable) .jc-split { overflow-wrap: break-word; }
+  :is(#jobsTable, #schedTable) .jc-split .subscore { white-space: normal; }
+  :is(#jobsTable, #schedTable) .jc-actions { width: 1px; }  /* as narrow as its buttons */
   .jobs-wrap { overflow-x: auto; }
+  .jobs-card .table-wrap table { min-width: 0; }  /* the phone rule gives other tables 760px and a side-scroll; these fit instead */
+  .job-actions .navbtn.spacer { visibility: hidden; }
+  @container (max-width: 1000px) {
+    .job-actions .navbtn:has(.lbl) { width: 26px; padding: 0; justify-content: center; }
+    .job-actions .navbtn .lbl { display: none; }
+    .job-actions .navbtn:has(.lbl) svg { width: 14px; height: 14px; opacity: .8; }
+  }
+  @container (max-width: 600px) {
+    :is(#jobsTable, #schedTable) thead { display: none; }
+    :is(#jobsTable, #schedTable), :is(#jobsTable, #schedTable) tbody { display: block; width: 100%; }
+    :is(#jobsTable, #schedTable) tr { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 16px; border-bottom: 1px solid var(--border-soft); }
+    :is(#jobsTable, #schedTable) tbody tr:last-child { border-bottom: none; }
+    :is(#jobsTable, #schedTable) tr.tr-selected { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--fg); }
+    :is(#jobsTable, #schedTable) tr.tr-selected td { background: none; box-shadow: none; }
+    :is(#jobsTable, #schedTable) td { display: block; padding: 0 !important; border: 0; min-width: 0; width: auto !important; }
+    :is(#jobsTable, #schedTable) td:is(.jc-agent, .jc-split, .jc-actions) { grid-column: 1 / -1; }
+    :is(#jobsTable, #schedTable) .jc-actions .job-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: 6px; }
+    /* a stacked row has the room: labels back, no alignment spacer */
+    .job-actions .navbtn:has(.lbl) { width: auto; padding: 0 10px; }
+    .job-actions .navbtn .lbl { display: inline; }
+    .job-actions .navbtn:has(.lbl) svg { width: 13px; height: 13px; opacity: .7; }
+    .job-actions .navbtn.spacer { display: none; }
+    #jobsTable .jc-result { grid-column: 2; grid-row: 1; }
+    #jobsTable .jc-when { grid-column: 1 / -1; }
+    #jobsTable .jc-when .subscore { display: inline; margin-left: 8px; }
+  }
+  /* Show all / Show fewer: while the long list is open it sticks to the bottom of the window, so it is always in reach */
+  .jobs-more { padding: 4px 16px; text-align: center; border-top: 1px solid var(--border-soft); background: var(--surface); }
+  .jobs-more.stuck { position: sticky; bottom: 0; z-index: 3; box-shadow: 0 -6px 12px -10px rgba(0, 0, 0, .35); }
+  .jobs-more .more-chev { align-items: center; gap: 6px; font: inherit; font-size: 12.5px; color: var(--muted); }
+  .jobs-more .more-chev svg { width: 16px; height: 16px; }
   .jobs-wrap th { position: static; }  /* sticky inside a scroll container would float mid-table */
   #logConfig { max-height: 320px; margin-top: 8px; }
   .scen-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1254,8 +1293,10 @@ const ICONS = {
   server: svgIcon('<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/>'),
   eye: svgIcon('<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
   x: svgIcon('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
+  pencil: svgIcon('<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>'),
   user: svgIcon('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'),
   more: svgIcon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
+  upload: svgIcon('<path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4"/>'),
   external: svgIcon('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
   stop: svgIcon('<rect x="6" y="6" width="12" height="12" rx="1.5"/>'),
   trash: svgIcon('<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>'),
@@ -1725,12 +1766,15 @@ async function renderList() {
       <button class="icon-btn bulk-clear" type="button" id="bulkClear" aria-label="Clear the selection" title="Clear the selection (Esc)">${ICONS.x}</button>
       <span class="bulk-n" id="bulkN" aria-live="polite"></span>
       <button class="navbtn" type="button" id="bulkHide"></button>
+      <button class="navbtn" type="button" id="bulkUpload" hidden></button>
       <button class="navbtn danger" type="button" id="bulkDelete">${ICONS.trash}Delete</button>
     </div>
     <div class="empty" id="listEmpty" hidden></div>
   </div>`);
   document.getElementById('bulkHide').addEventListener('click', bulkHide);
   document.getElementById('bulkDelete').addEventListener('click', bulkDelete);
+  document.getElementById('bulkUpload').addEventListener('click', bulkUpload);
+  refreshUploads();
   document.getElementById('bulkClear').addEventListener('click', () => { SELECTED.clear(); updateSelectionUI(); });
   updateRunRows();
 }
@@ -2214,6 +2258,7 @@ async function renderRun(path) {
           <a id="downloadRunBtn" href="/api/run_download?path=${encodeURIComponent(path)}" download>Everything <span class="muted">· with the audio (.wav)</span></a>
         </div>
       </details>
+      <span class="upload-slot" id="uploadSlot" data-path="${esc(path)}" hidden></span>
       <button class="navbtn danger" id="deleteRunBtn" type="button" title="Delete this run from the archive">Delete run</button>
     </div>
     <div class="muted mono">${copyNameBtn(path)}</div>
@@ -2260,6 +2305,7 @@ async function renderRun(path) {
   fillCriteriaCounts(path, seq, sessById, enforceIntegrity);
   fillLosses(path, seq);
   addResumeLink(path, seq);
+  refreshUploads();
   initReport(path, '/api/run_report', '生成中…（大 run 可能需要 1–3 分钟）');
   initChat(path);
   document.getElementById('deleteRunBtn').addEventListener('click', async e => {
@@ -2621,6 +2667,133 @@ function initLive(path, seq) {
 
 
 // a run a checkout or the archive holds with scenarios left to run or score: offer --resume on the Run test page
+/* ---------- upload runs to the other viewer (EC2) over SSH: see app/remote_upload.py ---------- */
+// Only on a viewer with VIEWER_UPLOAD_TARGET set, and only for admins (it uses this host's SSH login).
+// The run page shows the run's upload; the run list's bulk bar queues the selected runs. While any
+// upload is queued or running the state is polled, and a batch started here reports in the toast.
+let UPLOAD = null;      // GET /api/remote_upload
+let uploadTimer = null;
+let uploadBatch = null; // paths of the bulk upload this page started, until all are finished
+const UP_ACTIVE = new Set(['queued', 'running']);
+const uploadOn = () => !!(UPLOAD?.enabled && UPLOAD.allowed);
+const uploadedThere = st => st && (st.status === 'done' || st.status === 'exists');
+const remoteRunURL = path => UPLOAD?.url ? `${UPLOAD.url}/#/run/${encodeURIComponent(path)}` : null;
+const fmtGB = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round((b || 0) / 1e6))} MB`;
+
+async function refreshUploads() {
+  clearTimeout(uploadTimer);
+  try { UPLOAD = await getJSON('/api/remote_upload'); } catch (_) { return; }
+  renderUploadUI();
+  if (Object.values(UPLOAD.runs || {}).some(st => UP_ACTIVE.has(st.status))) uploadTimer = setTimeout(refreshUploads, 2000);
+}
+
+async function postUpload(paths, replace) {
+  const r = await fetch('/api/remote_upload', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths, replace }) });
+  const res = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(res.detail || `HTTP ${r.status}`);
+  UPLOAD = res;
+  refreshUploads();
+}
+
+async function cancelUpload(path) {
+  const r = await fetch('/api/remote_upload?path=' + encodeURIComponent(path), { method: 'DELETE' });
+  const res = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(res.detail || `HTTP ${r.status}`);
+  refreshUploads();
+}
+
+function uploadSlotHTML(path) {
+  const st = UPLOAD.runs?.[path], name = esc(UPLOAD.name);
+  if (st && UP_ACTIVE.has(st.status)) {
+    const label = st.status === 'queued' ? 'Waiting to upload…'
+      : st.phase === 'copying' ? `Uploading ${Math.floor((st.progress || 0) * 100)}%` : st.phase === 'finishing' ? 'Finishing…' : 'Uploading…';
+    const detail = st.status === 'running' && st.total ? ` · ${fmtGB(st.sent)} of ${fmtGB(st.total)}` : '';
+    return `<button class="navbtn" type="button" data-up="cancel" aria-busy="true" title="Copying this run to ${name}${detail} · click to cancel">${label}</button>`;
+  }
+  if (uploadedThere(st)) {
+    const url = remoteRunURL(path), when = st.finished_at ? fmtElapsed(st.finished_at) + ' ago' : '';
+    return `<details class="menu">
+      <summary class="navbtn" title="${st.status === 'exists' ? `Already on ${name} when checked` : `Uploaded to ${name}`}${when ? ` ${when}` : ''}">On ${name}</summary>
+      <div class="menu-pop">
+        ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">Open on ${name} ${ICONS.external}</a>` : ''}
+        <button type="button" data-up="replace">Upload again <span class="muted">· replace the copy there</span></button>
+      </div>
+    </details>`;
+  }
+  const failed = st?.status === 'error';
+  return `<button class="navbtn" type="button" data-up="go" title="${failed ? esc('Last upload failed: ' + st.error) : `Copy this run to ${name} (${esc(UPLOAD.target)})`}">${
+    failed ? `⚠ Upload to ${name} again` : `Upload to ${name}`}</button>`;
+}
+
+function renderUploadUI() {
+  const on = uploadOn();
+  const bulk = document.getElementById('bulkUpload');
+  if (bulk) {
+    bulk.hidden = !on;
+    if (on) bulk.innerHTML = `${ICONS.upload}Upload to ${esc(UPLOAD.name)}`;
+  }
+  const slot = document.getElementById('uploadSlot');
+  if (slot) {
+    slot.hidden = !on;
+    const html = on ? uploadSlotHTML(slot.dataset.path) : '';
+    // keep an open menu open across polls
+    if (slot.dataset.html !== html && !slot.querySelector('details[open]')) {
+      slot.innerHTML = html;
+      slot.dataset.html = html;
+    }
+  }
+  if (uploadBatch && UPLOAD?.runs) {
+    const sts = uploadBatch.map(p => UPLOAD.runs[p] || {});
+    const left = sts.filter(st => UP_ACTIVE.has(st.status)).length;
+    const ok = sts.filter(uploadedThere).length, failed = sts.filter(st => st.status === 'error');
+    if (left) {
+      const cur = sts.find(st => st.status === 'running');
+      setUpStatus(`Uploading to ${UPLOAD.name}: ${uploadBatch.length - left} of ${uploadBatch.length} done`
+        + (cur?.total ? ` · current run ${Math.floor((cur.progress || 0) * 100)}% of ${fmtGB(cur.total)}` : ''));
+    } else {
+      setUpStatus(`Uploaded ${ok} run${ok === 1 ? '' : 's'} to ${UPLOAD.name}`
+        + (failed.length ? ` · ⚠ ${failed.length} failed — ${failed[0].error}` : ''));
+      uploadBatch = null;
+    }
+  }
+}
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('#uploadSlot [data-up]');
+  if (!b) return;
+  const path = b.closest('#uploadSlot').dataset.path, what = b.dataset.up;
+  b.closest('details')?.removeAttribute('open');
+  if (what === 'replace' && !confirm(`Upload "${path}" to ${UPLOAD.name} again?\n\nThe copy there is replaced; files that have not changed are not sent again.`)) return;
+  if (what === 'cancel' && !confirm(`Cancel the upload of "${path}"?\n\nWhat was already sent stays in ${UPLOAD.name}'s staging folder, so uploading again resumes it.`)) return;
+  setBusy(b, true);
+  try {
+    if (what === 'cancel') await cancelUpload(path); else await postUpload([path], what === 'replace');
+  } catch (err) {
+    setBusy(b, false);
+    setUpStatus('⚠ ' + err.message);
+  }
+});
+
+async function bulkUpload(e) {
+  const paths = selectedShown(), button = e.currentTarget;
+  if (!paths.length) return;
+  const there = paths.filter(p => uploadedThere(UPLOAD?.runs?.[p]));
+  if (!confirm(`Upload ${paths.length} run${paths.length === 1 ? '' : 's'} to ${UPLOAD.name} (${UPLOAD.target})?\n\n`
+    + paths.slice(0, 8).join('\n') + (paths.length > 8 ? `\n…and ${paths.length - 8} more` : '')
+    + `\n\nOne at a time, in the background. Runs already there are skipped${there.length ? ` (${there.length} uploaded before)` : ''}; to replace one, use Upload again on its page.`)) return;
+  setBusy(button, true);
+  try {
+    await postUpload(paths, false);
+    uploadBatch = paths;
+    renderUploadUI();
+  } catch (err) {
+    setUpStatus('⚠ ' + err.message);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
 async function addResumeLink(path, seq) {
   let r;
   try { r = (await getJSON('/api/test/resumable?name=' + encodeURIComponent(path))).run; } catch (_) { return; }
@@ -6250,11 +6423,12 @@ function jobRowHTML(j, resumable) {
   const logOpen = testState.selected === j.id;
   // optional buttons first, so Log, Open run and ⋯ line up down the column
   const visible = [
-    running ? `<button class="navbtn danger" type="button" data-job-cancel="${j.id}"${j.status === 'queued' ? ' data-queued="1" title="Take it out of the queue"' : ''}>${ICONS.stop}${j.status === 'queued' ? 'Cancel' : 'Stop'}</button>` : '',
-    resumable.has(j.id) ? `<button class="navbtn" type="button" data-job-resume="${j.id}" title="talk-bench run --resume: ${
-      j.status === 'done' ? `run the ${j.errored} errored scenario${j.errored === 1 ? '' : 's'} again` : 'redo unfinished scenarios'}">${ICONS.resume}Resume</button>` : '',
-    `<button class="navbtn${logOpen ? ' on' : ''}" type="button" data-job-log="${j.id}" aria-pressed="${logOpen}" title="${logOpen ? 'Showing its log below' : 'Show its log below'}">${ICONS.list}Log</button>`,
-    j.run_path ? `<a class="navbtn" href="#/run/${encodeURIComponent(j.run_path)}">${ICONS.external}Open run</a>` : '',
+    running ? `<button class="navbtn danger" type="button" data-job-cancel="${j.id}" aria-label="${j.status === 'queued' ? 'Cancel' : 'Stop'}"${j.status === 'queued' ? ' data-queued="1" title="Take it out of the queue"' : ' title="Stop the test"'}>${ICONS.stop}<span class="lbl">${j.status === 'queued' ? 'Cancel' : 'Stop'}</span></button>` : '',
+    resumable.has(j.id) ? `<button class="navbtn" type="button" data-job-resume="${j.id}" aria-label="Resume" title="talk-bench run --resume: ${
+      j.status === 'done' ? `run the ${j.errored} errored scenario${j.errored === 1 ? '' : 's'} again` : 'redo unfinished scenarios'}">${ICONS.resume}<span class="lbl">Resume</span></button>` : '',
+    `<button class="navbtn${logOpen ? ' on' : ''}" type="button" data-job-log="${j.id}" aria-label="Log" aria-pressed="${logOpen}" title="${logOpen ? 'Showing its log below' : 'Show its log below'}">${ICONS.list}<span class="lbl">Log</span></button>`,
+    j.run_path ? `<a class="navbtn" href="#/run/${encodeURIComponent(j.run_path)}" aria-label="Open run" title="Open the run">${ICONS.external}<span class="lbl">Open run</span></a>`
+      : `<span class="navbtn spacer" aria-hidden="true">${ICONS.external}<span class="lbl">Open run</span></span>`,  // holds the slot, so ⋯ stays in line
   ].filter(Boolean).join('');
   const more = [
     `<button type="button" data-job-again="${j.id}">${ICONS.play}Run again… <span class="muted">· same agent.yaml and settings</span></button>`,
@@ -6266,23 +6440,25 @@ function jobRowHTML(j, resumable) {
       <div class="menu-pop">${more}</div></details>`;
   return `
   <tr class="${testState.selected === j.id ? 'tr-selected' : ''}">
-    <td class="nowrap">${jobStatusHTML(j)}</td>
-    <td class="nowrap">${j.owner ? esc(j.owner) : '<span class="muted">—</span>'}</td>
-    <td title="${esc(j.module || '')}"><b>${esc(j.agent_name)}</b>${j.resume_of || j.cmd?.includes('--resume') ? '<div class="subscore">resume</div>' : ''}${
+    <td class="nowrap jc-status">${jobStatusHTML(j)}</td>
+    <td class="jc-agent" title="${esc(j.module || '')}"><b>${esc(j.agent_name)}</b>${
+      j.owner || j.resume_of || j.cmd?.includes('--resume') ? `<div class="subscore">${[j.owner && `by ${esc(j.owner)}`, (j.resume_of || j.cmd?.includes('--resume')) && 'resume'].filter(Boolean).join(' · ')}</div>` : ''}${
       j.scheduled_for ? `<div class="subscore" title="Scheduled for ${esc(fmtLocal(j.scheduled_for))} (${esc(BROWSER_TZ)})">scheduled · ${esc(j.schedule_name)}</div>` : ''}</td>
-    <td class="nowrap">${esc(j.domain)} / ${esc(j.split)}<div class="subscore"${ids.length ? ` title="${esc(ids.join(', '))}"` : ''}>${[
+    <td class="jc-split">${wbrUnderscores(j.domain)} / ${esc(j.split)}<div class="subscore"${ids.length ? ` title="${esc(ids.join(', '))}"` : ''}>${[
       esc(j.source) + (j.project_name && j.project_name !== 'talk-bench' ? ` · ${esc(j.project_name)}` : ''),
       j.attack_dataset && `attack · ${esc(j.attack_dataset)}`,
       j.user_simulator === 'tau2' && 'τ² user',
       j.speech_complexity && `complexity ${esc(j.speech_complexity)}`,
       ids.length && `${ids.length} id${ids.length === 1 ? '' : 's'}`,
     ].filter(Boolean).join(' · ')}</div></td>
-    <td class="nowrap"><span class="mono muted">${esc(fmtWhen(j.started))}</span><div class="subscore">${j.status === 'queued' ? `waiting ${fmtElapsed(j.queued_at || j.started)}` : fmtElapsed(j.started, j.finished)}</div></td>
-    <td class="nowrap">${j.score || j.error || !running ? jobResultHTML(j) : `<span class="muted">${prog}</span>`}</td>
-    <td><div class="job-actions">${actions}</div></td>
+    <td class="nowrap jc-when"><span class="mono muted">${esc(fmtWhen(j.started))}</span><div class="subscore">${j.status === 'queued' ? `waiting ${fmtElapsed(j.queued_at || j.started)}` : fmtElapsed(j.started, j.finished)}</div></td>
+    <td class="nowrap jc-result">${j.score || j.error || !running ? jobResultHTML(j) : `<span class="muted">${prog}</span>`}</td>
+    <td class="jc-actions"><div class="job-actions">${actions}</div></td>
   </tr>`;
 }
 
+// cedarway_specialty_pharmacy may break after an underscore, never mid-word
+const wbrUnderscores = v => esc(v).replace(/_/g, '_<wbr>');
 const JOBS_COLLAPSED = 3;  // newest tests listed before "Show all"
 
 function renderJobRows() {
@@ -6304,7 +6480,8 @@ function renderJobRows() {
   const more = document.getElementById('jobsMore');
   more.classList.toggle('open', testState.showAllJobs);
   more.title = testState.showAllJobs ? 'Show fewer' : `Show all ${testState.jobs.length} tests`;
-  more.setAttribute('aria-label', more.title);
+  document.getElementById('jobsMoreLbl').textContent = testState.showAllJobs ? `Show fewer · ${testState.jobs.length} tests listed` : `Show all ${testState.jobs.length} tests`;
+  document.getElementById('jobsMoreWrap').classList.toggle('stuck', testState.showAllJobs);
   more.setAttribute('aria-expanded', testState.showAllJobs);
   const running = testState.jobs.filter(jobRunning).length, queued = testState.jobs.filter(j => j.status === 'queued').length;
   document.getElementById('jobsHint').textContent = running || queued
@@ -6622,14 +6799,14 @@ function schedRowHTML(s) {
   const t = s.test || {}, ids = (t.scenario_ids || []).length;
   return `
   <tr class="${testState.editingSchedule === s.id ? 'tr-selected' : ''}">
-    <td><b>${esc(s.name)}</b>${s.owner ? `<div class="subscore">by ${esc(s.owner)}</div>` : ''}</td>
+    <td class="jc-agent"><b>${esc(s.name)}</b>${s.owner ? `<div class="subscore">by ${esc(s.owner)}</div>` : ''}</td>
     <td>${esc(s.agent_name)}<div class="subscore">${esc(shortModule(s.module))}</div></td>
-    <td class="nowrap">${esc(t.domain)} / ${esc(t.split)}<div class="subscore">${esc(t.source)}${ids ? ` · ${ids} scenario id${ids === 1 ? '' : 's'}` : ''}${t.user_simulator === 'tau2' ? ' · τ² user' : ''}</div></td>
+    <td class="jc-split">${wbrUnderscores(t.domain)} / ${esc(t.split)}<div class="subscore">${esc(t.source)}${ids ? ` · ${ids} scenario id${ids === 1 ? '' : 's'}` : ''}${t.user_simulator === 'tau2' ? ' · τ² user' : ''}</div></td>
     <td class="nowrap"><span class="mono">${esc(fmtLocal(s.run_at))}</span></td>
     <td class="nowrap">${schedStatusHTML(s)}</td>
-    <td><div class="job-actions">
-      <button class="navbtn" type="button" data-sched-edit="${s.id}" title="Load into the editor above to change the test or the time">Edit…</button>
-      <button class="navbtn" type="button" data-sched-del="${s.id}" title="Delete — the test will not run" aria-label="Delete">×</button>
+    <td class="jc-actions"><div class="job-actions">
+      <button class="navbtn${testState.editingSchedule === s.id ? ' on' : ''}" type="button" data-sched-edit="${s.id}" aria-label="Edit" title="Load into the editor above to change the test or the time">${ICONS.pencil}<span class="lbl">Edit…</span></button>
+      <button class="navbtn icon-only" type="button" data-sched-del="${s.id}" title="Delete — the test will not run" aria-label="Delete">${ICONS.trash}</button>
     </div></td>
   </tr>`;
 }
@@ -6710,25 +6887,25 @@ async function renderTest(params) {
     ${schedFormHTML()}
   </div>
   ${resumeCardHTML()}
-  <div class="card table-card" id="schedCard" hidden>
+  <div class="card table-card jobs-card" id="schedCard" hidden>
     <div class="list-meta"><span class="count">Scheduled tests</span><span class="hint" id="schedHint"></span></div>
     <div class="table-wrap jobs-wrap">
       <table id="schedTable">
-        <thead><tr><th>Name</th><th>Agent</th><th>Domain / split</th><th>Starts at</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>Name</th><th>Agent</th><th>Domain / split</th><th>Starts at</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody id="schedRows"></tbody>
       </table>
     </div>
   </div>
-  <div class="card table-card">
+  <div class="card table-card jobs-card">
     <div class="list-meta"><span class="count">Tests started from here</span><span class="hint" id="jobsHint"></span></div>
     <div class="table-wrap jobs-wrap">
       <table id="jobsTable">
-        <thead><tr><th>Status</th><th>By</th><th>Agent</th><th>Domain / split</th><th>Started (Beijing)</th><th>Result</th><th></th></tr></thead>
+        <thead><tr><th>Status</th><th>Agent</th><th>Domain / split</th><th>Started (Beijing)</th><th>Result</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody id="jobRows"></tbody>
       </table>
     </div>
     <div class="empty" id="jobsEmpty" hidden>No tests yet.</div>
-    <div id="jobsMoreWrap" style="padding:4px 16px;text-align:center;border-top:1px solid var(--border-soft)" hidden><button class="more-chev" type="button" id="jobsMore">${ICONS.chevron}</button></div>
+    <div class="jobs-more" id="jobsMoreWrap" hidden><button class="more-chev" type="button" id="jobsMore">${ICONS.chevron}<span id="jobsMoreLbl"></span></button></div>
   </div>
   <div class="card" id="logCard" hidden>
     <div class="report-head">
@@ -6866,7 +7043,13 @@ async function renderTest(params) {
     if (a) { e.preventDefault(); selectJob(a.dataset.resumeLog); }
   });
 
-  document.getElementById('jobsMore').addEventListener('click', () => { testState.showAllJobs = !testState.showAllJobs; renderJobRows(); });
+  document.getElementById('jobsMore').addEventListener('click', e => {
+    testState.showAllJobs = !testState.showAllJobs;
+    renderJobRows();
+    // collapsing from deep in the long list: bring the shortened card back on screen
+    const card = e.currentTarget.closest('.card');
+    if (!testState.showAllJobs && card.getBoundingClientRect().top < 0) card.scrollIntoView({ behavior: smoothScroll(), block: 'start' });
+  });
   document.getElementById('ownerName').addEventListener('input', e => {
     document.getElementById('ownerBox').classList.toggle('missing', !e.target.value.trim());
   });
