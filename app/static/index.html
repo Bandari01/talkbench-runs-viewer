@@ -304,6 +304,14 @@
   .llm-call details details details > summary { top: calc(var(--llm-stick) + 48px); }
   .llm-msg .who { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
   .llm-msg pre { margin: 2px 0 0; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 6px; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; font-size: 12px; }
+  /* a card that folds to its title: the whole summary row toggles it */
+  details.fold-card > summary { display: flex; align-items: center; gap: 10px; color: var(--fg); font-size: 13px; }
+  details.fold-card > summary::before { flex: none; margin: 0 0 1px 2px; color: var(--muted); }
+  details.fold-card > summary h3 { margin: 0; }
+  details.fold-card > summary:hover::before { color: var(--fg); }
+  .fold-sum { margin-left: auto; font-size: 12.5px; font-weight: 400; color: var(--muted); }
+  details.fold-card[open] .fold-sum { display: none; }  /* open, the stats chips say it */
+  details.fold-card[open] > .fold-body { animation: fade-in var(--dur-2) var(--ease-out); }
   .llm-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin: 10px 0; }  /* all eight in one row beside the panel */
   .llm-table td, .llm-table th { font-size: 12.5px; padding: 4px 8px; text-align: left; white-space: nowrap; }
   .llm-table { width: 100%; }  /* no scroll container here: a sticky header inside one floats mid-table (phones get the global .table-wrap scroll) */
@@ -2578,10 +2586,14 @@ function llmStatsHTML(calls) {
 
 function llmCardHTML(calls, t0) {
   if (!calls?.length) return '';
+  const total = calls.reduce((s, c) => s + (c.latency_ms || 0), 0);
+  // folds away; open or not is remembered for every trial page
   return `
-  <div class="card" id="llmCard">
-    <div class="report-head"><h3>LLM calls <span class="muted" style="font-weight:400">(${calls.length})</span></h3></div>
-    <div class="muted" style="font-size:12.5px">Every request the agent platform sent to the model while this trial ran, recorded by the local LLM proxy (matched by time). Click a row to open its prompt in the transcript.</div>
+  <details class="card fold-card" id="llmCard"${llmCardOpen() ? ' open' : ''}>
+    <summary class="report-head" title="Every request the agent platform sent to the model while this trial ran, recorded by the local LLM proxy (matched by time). Click a row to open its prompt in the transcript.">
+      <h3>LLM calls <span class="muted" style="font-weight:400">(${calls.length})</span></h3>
+      <span class="fold-sum">${fmtMs(total)} of LLM time · click to show the whole flow</span></summary>
+    <div class="fold-body">
     ${llmStatsHTML(calls)}
     <div class="table-wrap"><table class="llm-table">
       <thead><tr><th>#</th><th>At</th><th class="llm-m">Model</th><th>TTFB</th><th>Latency</th><th>Tokens in→out</th><th class="llm-a">Agent</th><th class="llm-o">Output</th></tr></thead>
@@ -2592,10 +2604,17 @@ function llmCardHTML(calls, t0) {
         <td class="llm-t llm-a" title="${esc(c.title)}">${esc(c.title)}</td>
         <td class="llm-t llm-o" title="${esc(llmOutputText(c))}">${c.routed ? routedOutputHTML(c) : c.error ? '<span class="badge fail">error</span>' : c.tool_calls?.length ? '→ ' + esc(c.tool_calls.join(', ')) : esc(c.content || '')}</td></tr>`).join('')}</tbody>
     </table></div>
-  </div>`;
+    </div>
+  </details>`;
 }
 
+const LLM_CARD_KEY = 'viewer_llm_card_open';
+const llmCardOpen = () => { try { return localStorage.getItem(LLM_CARD_KEY) !== '0'; } catch (e) { return true; } };
+
 function initLlmCard() {
+  document.getElementById('llmCard')?.addEventListener('toggle', e => {
+    try { localStorage.setItem(LLM_CARD_KEY, e.currentTarget.open ? '1' : '0'); } catch (err) { /* private mode: this page only */ }
+  });
   document.getElementById('llmCard')?.addEventListener('click', e => {
     const row = e.target.closest('tr[data-llm]');
     if (!row) return;
