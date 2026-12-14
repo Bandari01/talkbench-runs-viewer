@@ -6463,11 +6463,14 @@ function refreshAttackOptions() {
   const prev = testState.attackPick ?? sel.value;
   testState.attackPick = undefined;
   sel.innerHTML = '<option value="">domain tasks</option>' + list.map(d =>
-    `<option value="${esc(d.id)}">attack · ${esc(d.id)} (${d.tasks})</option>`).join('');
+    `<option value="${esc(d.id)}">${d.attack === false ? 'tasks' : 'attack'} · ${esc(d.id)} (${d.tasks})</option>`).join('');
   sel.value = usable && list.some(d => d.id === prev) ? prev : '';
   field.hidden = !usable;
   const ds = attackDataset();
-  document.getElementById('sAttackHelp').innerHTML = ds
+  document.getElementById('sAttackHelp').innerHTML = ds?.attack === false
+    ? `The domain's tasks replaced by <span class="mono">${esc(ds.file)}</span>'s copy (same ids, edited criteria).${
+      document.getElementById('sUserSim').value === 'tau2' ? ' <span style="color:var(--fail)">Needs the talk-bench user simulator.</span>' : ''}`
+    : ds
     ? `Each task carries an <span class="mono">attack_mode_config</span>: the simulated caller plays its attack plan, then talk-bench scores whether the attack target fired.${
       document.getElementById('sUserSim').value === 'tau2' ? ' <span style="color:var(--fail)">Needs the talk-bench user simulator.</span>' : ''}`
     : '';
@@ -6667,7 +6670,7 @@ function jobRowHTML(j, resumable) {
       j.scheduled_for ? `<div class="subscore" title="Scheduled for ${esc(fmtLocal(j.scheduled_for))} (${esc(BROWSER_TZ)})">scheduled · ${esc(j.schedule_name)}</div>` : ''}</td>
     <td class="jc-split">${wbrUnderscores(j.domain)} / ${esc(j.split)}<div class="subscore"${ids.length ? ` title="${esc(ids.join(', '))}"` : ''}>${[
       esc(j.source) + (j.project_name && j.project_name !== 'talk-bench' ? ` · ${esc(j.project_name)}` : ''),
-      j.attack_dataset && `attack · ${esc(j.attack_dataset)}`,
+      j.attack_dataset && `${attackDatasets().find(d => d.id === j.attack_dataset)?.attack === false ? 'tasks' : 'attack'} · ${esc(j.attack_dataset)}`,
       j.process_audit && 'process audit',
       j.user_simulator === 'tau2' && 'τ² user',
       j.speech_complexity && `complexity ${esc(j.speech_complexity)}`,

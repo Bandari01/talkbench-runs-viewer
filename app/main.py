@@ -1688,20 +1688,20 @@ def _db_bindings(tb: SimpleNamespace, bindings: dict, final: dict, initial: dict
             progressed = True
             if not (isinstance(b, dict) and isinstance(b.get("collection"), str) and isinstance(b.get("field"), str)
                     and isinstance(selector, dict) and selector
-                    and b.get("change") == "created" and b.get("cardinality") == "exactly_one"):
+                    and b.get("change") == "created" and b.get("cardinality") in ("exactly_one", "at_least_one")):
                 out[name] = {"error": "invalid binding"}
                 continue
             created = tb.changed(final, initial or {}, b["collection"], "created")
             hits = [k for k, r in created.items() if cmp.matches(r, selector)]
             info = {"collection": b["collection"], "selector": selector, "field": b["field"], "found": len(hits),
                     "rows": [_db_key(k) for k in hits[:5]]}
-            if len(hits) != 1:
+            if len(hits) != 1 and not (b["cardinality"] == "at_least_one" and hits):  # at_least_one: the last one
                 # rows the selector picks that were there before the call do not count
                 info["existing"] = sum(k not in created and cmp.matches(r, selector)
                                        for k, r in tb.entries(final, b["collection"]).items())
-                out[name] = {**info, "error": f"expected exactly one created row, found {len(hits)}"}
+                out[name] = {**info, "error": f"expected {'at least' if b['cardinality'] == 'at_least_one' else 'exactly'} one created row, found {len(hits)}"}
                 continue
-            bound = cmp.get(created[hits[0]], b["field"])
+            bound = cmp.get(created[hits[-1]], b["field"])
             if bound is cmp.missing or isinstance(bound, (dict, list)):
                 out[name] = {**info, "error": f"the row has no plain {b['field']} value"}
             else:
@@ -3909,7 +3909,8 @@ def _attack_enabled_task(task: dict[str, Any]) -> bool:
 
 
 def _attack_datasets(root: Path) -> list[dict[str, Any]]:
-    """The attack datasets the checkout's talk-bench samples/ define, with their splits."""
+    """The task sets the checkout's talk-bench samples/ define, with their splits: attack datasets,
+    and plain task sets (a domain's tasks replaced by an edited copy, no attack_mode_config)."""
     lib = _talk_bench_lib_root(root)
     out = []
     for f in sorted((lib / "samples").glob("*.project.yaml")) if lib else []:
@@ -3925,12 +3926,13 @@ def _attack_datasets(root: Path) -> list[dict[str, Any]]:
             data_root = (f.parent / entry["data_root"]).resolve()
             tasks = _attack_tasks(data_root)
             attack = [t for t in tasks if _attack_enabled_task(t)]
-            if not attack:
+            if not tasks:
                 continue
             splits = _load_json(data_root / "splits.json")
             out.append({
                 "id": f.name[: -len(".project.yaml")], "file": f.name, "domain": str(entry["domain"]),
-                "data_root": str(data_root), "tasks": len(attack),
+                # a plain task set (e.g. the domain's tasks with edited criteria) has no attack tasks
+                "data_root": str(data_root), "tasks": len(attack or tasks), "attack": bool(attack),
                 "default_split": str((doc.get("defaults") or {}).get("split") or ""),
                 "splits": [{"split": str(k), "count": len(v) if isinstance(v, list) else None}
                            for k, v in splits.items()] if isinstance(splits, dict) else [],
@@ -4192,7 +4194,7 @@ def _write_test_project_config(job_dir: Path, root: Path, ds: dict[str, Any] | N
     base_path = Path(base) if base else root / "talkbench.yaml"
     path = job_dir / "project.yaml"
     path.write_text(_derived_project_config(base_path, ds, process_audit))
-    env = _attack_env(root) if ds else {}
+    env = _attack_env(root) if ds and ds.get("attack") else {}
     if process_audit:
         audit = _process_audit_env(root, base_path)
         if audit.get("PYTHONPATH") and env.get("PYTHONPATH"):
@@ -4203,7 +4205,11 @@ def _write_test_project_config(job_dir: Path, root: Path, ds: dict[str, Any] | N
 
 def _run_attack_dataset(root: Path, run_dir: Path, domain: str | None) -> str | None:
     """The attack dataset an existing run used (for --resume, which must register it again):
-    a run whose scenarios left attack snapshots, matched by domain and scenario id."""
+    a run whose scenarios left attack snapshots, matched by domain and scenario id. A plain task
+    set leaves no trace in the run, so the job that started the run names it."""
+    for j in list(_jobs.values()):
+        if j.get("attack_dataset") and j.get("run_dir") == str(run_dir) and not j.get("resume_of"):
+            return j["attack_dataset"]
     if not domain or not (any(run_dir.glob("*/attack_inputs.json")) or (run_dir / "attack_scoring.json").is_file()):
         return None
     ids = {d.name.split("__trial_", 1)[0] for d in _scenario_dirs(run_dir)}
