@@ -7768,7 +7768,7 @@ async function renderProvision(params) {
   setView(`<div id="provPage">
     <div class="page-head"><h2>Provision</h2>
       </div>
-    ${d.local ? '' : `<div class="notice warn" style="margin:0 0 14px">${d.admin_note ? `Read-only here: ${esc(d.admin_note)}` : 'Read-only here: servers and provisioning can only be started on the Mac that runs the viewer (open it at localhost).'}</div>`}
+    ${d.local ? '' : `<div class="notice warn" style="margin:0 0 14px">${d.admin_note ? `Read-only here: ${esc(d.admin_note)}` : 'MCP servers (without ngrok) can be started and stopped here; provisioning, ngrok tunnels and Check only at localhost on the viewer\'s host.'}</div>`}
     <div class="card">
       <h3 class="step-h"><span class="step-n">1</span>MCP servers</h3>
       <p class="muted" style="font-size:12.5px;margin:6px 0 12px">Keep a server up on the port the agent system's tools call, for the test's source and domain. QA/STG need the ngrok URL.</p>
@@ -7779,9 +7779,9 @@ async function renderProvision(params) {
         <div class="field"><label for="mcpSource">Source</label><select id="mcpSource">${Object.keys(d.domains).map(s => `<option>${esc(s)}</option>`).join('')}</select></div>
         <div class="field"><label for="mcpDomain">Domain</label><select id="mcpDomain"></select></div>
         <div class="field"><label for="mcpPort">Port</label><input id="mcpPort" type="number" min="1024" max="65535" value="${d.next_port || 3030}"></div>
-        <div class="field"><label>Tunnel</label><label class="check" style="padding-top:7px"><input type="checkbox" id="mcpNgrok"> ngrok <span class="muted">(QA/STG only)</span>${d.has_ngrok_token ? '' : ' <span class="muted">— no NGROK_AUTHTOKEN in .env</span>'}</label></div>
+        <div class="field"><label>Tunnel</label><label class="check" style="padding-top:7px"${d.local ? '' : ' title="An ngrok tunnel can only be started at localhost on the viewer\'s host"'}><input type="checkbox" id="mcpNgrok"${d.local ? '' : ' disabled'}> ngrok <span class="muted">(QA/STG only)</span>${d.has_ngrok_token ? '' : ' <span class="muted">— no NGROK_AUTHTOKEN in .env</span>'}</label></div>
       </div>
-      <div class="actions-row"><button class="btn" type="button" id="mcpStart"${lock}>${ICONS.play} Start server</button><span class="muted" style="font-size:12.5px" id="mcpStatus"></span></div>
+      <div class="actions-row"><button class="btn" type="button" id="mcpStart">${ICONS.play} Start server</button><span class="muted" style="font-size:12.5px" id="mcpStatus"></span></div>
       <div class="mcp-url">TALKDESK_MCP_URL in .env <span class="mono">${esc(d.mcp_url || 'not set')}</span>${d.mcp_url ? `<button class="navbtn" type="button" id="mcpCheck"${lock}>Check</button>` : ''}<span id="mcpCheckOut"></span>
         <a href="${settingsHash(TD_PROJECT, '.env')}" style="margin-left:auto">Edit .env</a></div>
       <div id="mcpLogWrap" hidden><div class="actions-row" style="margin-top:14px"><b style="font-size:13px" id="mcpLogTitle"></b><button class="navbtn" type="button" id="mcpLogClose" style="margin-left:auto">Hide log</button></div>
@@ -7862,7 +7862,7 @@ function renderProvRows() {
     <td>${users === null ? '<span class="muted">—</span>' : (users[s.port] || []).map(n => `<div>${esc(n)}</div>`).join('')
       || '<span class="muted">no local agent system</span>'}</td>
     <td class="nowrap mcp-up" data-started="${s.started || ''}">${fmtElapsed(s.started)}</td>
-    <td><div class="job-actions">${s.job_id ? `<button class="navbtn" type="button" data-mcp-log="${s.job_id}">Log</button>` : ''}<button class="navbtn" type="button" data-mcp-stop="${s.pgid}"${lock}>Stop</button></div></td></tr>`).join('');
+    <td><div class="job-actions">${s.job_id ? `<button class="navbtn" type="button" data-mcp-log="${s.job_id}">Log</button>` : ''}<button class="navbtn" type="button" data-mcp-stop="${s.pgid}">Stop</button></div></td></tr>`).join('');
   document.getElementById('mcpEmpty').hidden = !!d.servers.length;
   const jobs = d.jobs.filter(j => j.kind === 'provision');
   document.getElementById('pjRows').innerHTML = jobs.map(j => `<tr class="${provState.selected === j.id ? 'tr-selected' : ''}">

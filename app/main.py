@@ -7059,6 +7059,9 @@ def api_talkdesk_provision(body: ProvisionBody, request: Request):
     return {"job": _td_public(job)}
 
 
+_MCP_PUBLIC_MAX = 8  # servers a non-admin request may have running at once
+
+
 class McpStartBody(BaseModel):
     source: str = "talk_bench"
     domain: str
@@ -7068,7 +7071,12 @@ class McpStartBody(BaseModel):
 
 @app.post("/api/talkdesk/mcp")
 def api_talkdesk_mcp_start(body: McpStartBody, request: Request):
-    _require_local(request)
+    # open to the public link too (the EC2 viewer is used through it): the server only runs
+    # talkdesk-mcp-server for a known source/domain on a free port, bound to 127.0.0.1. The ngrok
+    # tunnel stays admin-only: it would put a server on the internet under the account's domain.
+    admin = _admin_allowed(request)
+    if body.ngrok and not admin:
+        raise HTTPException(status_code=403, detail="an ngrok tunnel can only be started at localhost on the viewer's host — start it without ngrok")
     root = _td_root()
     domains = _td_mcp_domains(root)
     if body.source not in domains:
@@ -7078,6 +7086,9 @@ def api_talkdesk_mcp_start(body: McpStartBody, request: Request):
     if not 1024 <= body.port <= 65535:
         raise HTTPException(status_code=400, detail="port must be between 1024 and 65535")
     running = _mcp_processes()
+    if not admin and len(running) >= _MCP_PUBLIC_MAX:
+        raise HTTPException(status_code=409, detail=(
+            f"{len(running)} MCP servers are already running — stop one first (at most {_MCP_PUBLIC_MAX} from the public link)"))
     # any number of servers may run side by side, one port each (one per domain is enough: a server keeps
     # each conversation's DB apart); only the ngrok tunnel is one at a time, since every --ngrok server asks
     # the same account for its one default domain
@@ -7106,7 +7117,7 @@ class McpStopBody(BaseModel):
 
 @app.post("/api/talkdesk/mcp/stop")
 def api_talkdesk_mcp_stop(body: McpStopBody, request: Request):
-    _require_local(request)
+    # open like start: it can only stop talkdesk-mcp-server processes (the list _mcp_processes reads)
     server = next((s for s in _mcp_processes() if s["pgid"] == body.pgid), None)
     if server is None:
         raise HTTPException(status_code=404, detail="that MCP server is not running")
