@@ -608,12 +608,34 @@ def _run_payload(path: str, run_dir: Path) -> dict[str, Any]:
     summary = _scorecard.run_summary(by_task) if by_task else None
     if summary:
         summary["specs"] = _scorecard.specs()
+    process_audit = _run_process_audit_view(run_dir, scenarios, results)
     return {
         "path": path, "results": results, "evaluation": eval_res, "scenarios": scenarios,
         "user_simulator": _run_user_simulator(run_dir),
         "attack": {k: v for k, v in attack.items() if k != "per_scenario"} if attack else None,
         "scorecard": summary,
+        "process_audit": process_audit,
     }
+
+
+def _run_process_audit_view(run_dir: Path, scenarios: list[dict[str, Any]], results: Any) -> dict[str, Any] | None:
+    """The run's process audit: each trial's summary (s["process"]) and the compliance rate over the
+    decided trials, as process_audit's rollup counts it (compliant / (compliant + non_compliant))."""
+    on = _run_process_audit_on(run_dir)
+    statuses: Counter = Counter()
+    for s in scenarios:
+        rep = _load_json(run_dir / s["id"] / PROCESS_AUDIT_FILE)
+        s["process"] = _process_summary_from_report(rep)
+        if s["process"]:
+            statuses[s["process"]["status"] or "unknown"] += 1
+        elif on and s.get("end_reason"):
+            statuses["pending"] += 1
+    if not on and not statuses:
+        return None
+    decided = statuses["compliant"] + statuses["non_compliant"]
+    r = results if isinstance(results, dict) else {}
+    return {"on": on, "statuses": dict(statuses), "rate": statuses["compliant"] / decided if decided else None,
+            "error": r.get("process_compliance_error")}
 
 
 def _trial_scorecard(sdir: Path, summary: dict[str, Any] | None, session: dict[str, Any] | None,
@@ -621,7 +643,10 @@ def _trial_scorecard(sdir: Path, summary: dict[str, Any] | None, session: dict[s
     """One trial's task-verdict scorecard (app/scorecard.py): the pass verdict of its mode plus the
     metric dimensions. Attack mode = the trial left attack snapshots or has an attack_scoring entry."""
     entry = _attack_entry_for(attack_entries, sdir)
-    process = _load_json(sdir / "process_compliance.json")
+    process = _load_json(sdir / PROCESS_AUDIT_FILE)
+    if isinstance(summary, dict) and not isinstance(summary.get("process_compliance"), dict) and isinstance(process, dict):
+        # audited by the viewer as the trial ended; talk-bench adds it to results.json only after the run
+        summary = {**summary, "process_compliance": _process_summary_from_report(process)}
     if entry is not None or (sdir / "attack_inputs.json").is_file():
         verdict = _scorecard.attack_verdict(entry, summary, _load_json(sdir / "runtime_validity.json"), process)
     else:
@@ -2549,6 +2574,7 @@ def api_scenario(path: str = Query(...)):
         "attack": _scenario_attack(sdir, meta.get("end_reason") or _as_dict(scenario_summary).get("end_reason")),
         "llm_calls": llm_calls,
         "llm_calls_hidden": llm_calls_hidden,
+        "process_audit": _process_audit_view(sdir),
         "run_meta": meta,
         "scenario_summary": scenario_summary,
         "session_result": session_result,
@@ -3943,10 +3969,11 @@ def _attack_scenario_catalog(ds: dict[str, Any], split: str) -> list[dict[str, A
     return list(out.values())
 
 
-def _attack_project_config(base: Path | None, ds: dict[str, Any]) -> str:
-    """The --project-config of an attack test: the base project config (the checkout's talkbench.yaml,
-    or the local-platform one) with the dataset's custom_scenarios overlay replacing any overlay of the
-    same domain. Relative data_roots become absolute: the derived file is written to the job dir."""
+def _derived_project_config(base: Path | None, ds: dict[str, Any] | None, process_audit: bool) -> str:
+    """The --project-config the viewer derives for a test: the base project config (the checkout's
+    talkbench.yaml, or the local-platform one), then an attack dataset's custom_scenarios overlay
+    replacing any overlay of the same domain, then evaluation.process_compliance turned on. Relative
+    data_roots become absolute: the derived file is written to the job dir."""
     doc: dict[str, Any] = {}
     if base is not None and base.is_file():
         loaded = yaml.safe_load(base.read_text())
@@ -3959,15 +3986,20 @@ def _attack_project_config(base: Path | None, ds: dict[str, Any]) -> str:
                 dr = e.get("data_root")
                 if isinstance(dr, str) and dr and "://" not in dr and not Path(dr).expanduser().is_absolute():
                     e["data_root"] = str((base.parent / dr).resolve())  # type: ignore[union-attr]
-                if key == "custom_scenarios" and e.get("domain") == ds["domain"]:
+                if key == "custom_scenarios" and ds and e.get("domain") == ds["domain"]:
                     continue
             kept.append(e)
-        doc[key] = kept
-    doc["custom_scenarios"].append(ds["_entry"])
-    if not doc["custom_domains"]:
-        doc.pop("custom_domains")
+        if kept:
+            doc[key] = kept
+        else:
+            doc.pop(key, None)
+    if ds:
+        doc.setdefault("custom_scenarios", []).append(ds["_entry"])
+        doc["defaults"] = {**(doc.get("defaults") or {}), **ds["_defaults"]}
+    if process_audit:
+        ev = doc["evaluation"] = dict(doc.get("evaluation") or {})
+        ev["process_compliance"] = {**(ev.get("process_compliance") or {}), "enabled": True}
     doc.setdefault("schema_version", 1)
-    doc["defaults"] = {**(doc.get("defaults") or {}), **ds["_defaults"]}
     return _dump_yaml(doc)
 
 
@@ -3995,11 +4027,178 @@ def _attack_env(root: Path) -> dict[str, str]:
     return env
 
 
-def _write_attack_launch(job_dir: Path, root: Path, ds: dict[str, Any], base: str | None) -> tuple[list[str], dict[str, str]]:
-    """(extra CLI args, extra env) of an attack test: the derived project config, written to the job dir."""
+# ---- process audit ----
+# talk-bench's process audit (libs/process_audit, evaluation.process_compliance in the project config)
+# judges whether the agent followed the domain policy's procedural rules, one LLM call per trial, and
+# writes <trial>/process_compliance.json. talk-bench runs it once, after the whole run; the viewer also
+# runs it on each trial as soon as that trial ends (tools/process_audit_trial.py), so a test shows its
+# audit while it runs. Both share <run>/process_judge_cache.jsonl, so the end-of-run pass finds every
+# answer there and calls the judge only for trials the viewer has not scored yet.
+PROCESS_AUDIT_SCRIPT = BASE_DIR / "tools" / "process_audit_trial.py"
+PROCESS_AUDIT_FILE = "process_compliance.json"
+_PROCESS_AUDIT_PARALLEL = 2  # trials of one test scored at the same time
+_audit_lock = threading.Lock()
+_audits_running: dict[str, set[str]] = {}  # job id → trial dirs being scored
+
+
+def _process_audit_src(root: Path) -> Path | None:
+    lib = _talk_bench_lib_root(root)
+    src = lib / "libs" / "process_audit" / "src" if lib else None
+    return src if src and (src / "process_audit").is_dir() else None
+
+
+def _process_audit_domains(root: Path) -> list[str]:
+    """Domains with a frozen ruleset: the only ones the process audit can score."""
+    src = _process_audit_src(root)
+    rules = src / "process_audit" / "rules" if src else None
+    return sorted(f.name[: -len(".v1.json")] for f in rules.glob("*.v1.json")) if rules and rules.is_dir() else []
+
+
+def _env_file_sets(root: Path, key: str) -> bool:
+    lib = _talk_bench_lib_root(root)
+    for f in {root / ".env", *([lib / ".env"] if lib else [])}:
+        try:
+            if re.search(rf"^\s*(export\s+)?{re.escape(key)}\s*=\s*\S", f.read_text(), re.M):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _process_audit_env(root: Path, base: Path) -> dict[str, str]:
+    """Environment the process audit needs. talk-bench-talkdesk's venv lacks process_audit (pure Python;
+    its deps are in both venvs), so its source goes on PYTHONPATH, or the end-of-run pass fails. The
+    audit judge takes evaluation.temperature, else PROCESS_AUDIT_LLM_TEMPERATURE, else 0.0, which
+    gpt-5.6-luna (the usual judge) refuses while reasoning: every trial would end judge_failed. With
+    none set, it gets 1 (what talk-bench's own talkbench.yaml sets for evaluation)."""
+    env: dict[str, str] = {}
+    src = _process_audit_src(root)
+    if src and not _venv_provides(root, "process_audit"):
+        env["PYTHONPATH"] = str(src)
+    try:
+        doc = yaml.safe_load(base.read_text()) if base.is_file() else {}
+    except Exception:
+        doc = {}
+    ev = (doc or {}).get("evaluation") if isinstance(doc, dict) else None
+    if (not (isinstance(ev, dict) and ev.get("temperature") is not None)
+            and "PROCESS_AUDIT_LLM_TEMPERATURE" not in _BASE_ENV
+            and not _env_file_sets(root, "PROCESS_AUDIT_LLM_TEMPERATURE")):
+        env["PROCESS_AUDIT_LLM_TEMPERATURE"] = "1"
+    return env
+
+
+def _run_process_audit_on(run_dir: Path) -> bool:
+    rc = _load_json(run_dir / "run_config.json")
+    ec = ((rc or {}).get("run_config") or {}).get("evaluation_config") if isinstance(rc, dict) else None
+    return bool(isinstance(ec, dict) and (ec.get("process_compliance") or {}).get("enabled"))
+
+
+def _audit_trial(job: dict[str, Any], sdir: Path, run_dir: Path) -> None:
+    """Score one finished trial (tools/process_audit_trial.py in the checkout's venv, the test's env)."""
+    root = Path(job.get("cwd") or job.get("project") or "")
+    launch = _load_json(_job_dir(job["id"]) / "launch.json")
+    env = {**_child_env(), **((launch or {}).get("env") or {})}
+    log = _job_dir(job["id"]) / "process_audit.log"
+    try:
+        out = subprocess.run(
+            [str(root / ".venv" / "bin" / "python"), str(PROCESS_AUDIT_SCRIPT), str(sdir), str(run_dir)],
+            cwd=root, env=env, capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
+        )
+        line = next((ln for ln in reversed(out.stdout.splitlines()) if ln.startswith("{")), out.stderr[-300:])
+    except Exception as e:
+        line = f"{type(e).__name__}: {e}"
+    try:
+        with log.open("a") as f:
+            f.write(f"{_now_iso()} {sdir.name} {line}\n")
+    except OSError:
+        pass
+
+
+def _audit_finished_trials(job: dict[str, Any]) -> None:
+    """Start the process audit of every trial of a running test that has ended (run_meta.json) and has
+    no process_compliance.json yet, a few at a time, when the run has the audit on."""
+    run_dir = Path(job.get("run_dir") or "")
+    if not job.get("run_dir") or not PROCESS_AUDIT_SCRIPT.is_file() or not _run_process_audit_on(run_dir):
+        return
+    if not (Path(job.get("cwd") or job.get("project") or "") / ".venv" / "bin" / "python").is_file():
+        return
+    with _audit_lock:
+        running = _audits_running.setdefault(job["id"], set())
+        todo = [d for d in _scenario_dirs(run_dir)
+                if (d / "run_meta.json").is_file() and not (d / PROCESS_AUDIT_FILE).is_file() and str(d) not in running]
+        todo = todo[: max(0, _PROCESS_AUDIT_PARALLEL - len(running))]
+        running.update(str(d) for d in todo)
+
+    def work(sdir: Path) -> None:
+        try:
+            _audit_trial(job, sdir, run_dir)
+            _run_payload.cache_clear()  # the run page's Process column
+        finally:
+            with _audit_lock:
+                _audits_running.get(job["id"], set()).discard(str(sdir))
+            if job["status"] in _RUNNING:
+                _audit_finished_trials(job)  # the next finished trial, if any
+
+    for sdir in todo:
+        threading.Thread(target=work, args=(sdir,), daemon=True).start()
+
+
+def _process_audit_view(sdir: Path) -> dict[str, Any] | None:
+    """The trial page's Process audit card: the report talk-bench's process_audit wrote, trimmed to
+    what is shown (verdicts with policy quotes and evidence, episodes), or a pending marker."""
+    rep = _load_json(sdir / PROCESS_AUDIT_FILE)
+    if not isinstance(rep, dict):
+        if (sdir / "run_meta.json").is_file() and _run_process_audit_on(sdir.parent):
+            return {"pending": True}
+        return None
+    judge = rep.get("judge") if isinstance(rep.get("judge"), dict) else {}
+    keep = ("rule_id", "section", "kind", "severity", "episode", "verdict", "original_verdict",
+            "policy_quotes", "evidence", "reason")
+    return {
+        "summary": rep.get("summary"),
+        "judge": {k: judge.get(k) for k in ("model", "temperature", "attempts", "cache_hit", "error")},
+        "rules": rep.get("rules"),
+        "stale_rules": len(((rep.get("policy") or {}).get("stale_rules")) or []),
+        "active_rules": (rep.get("policy") or {}).get("active_rules"),
+        "intents": rep.get("intents") or [],
+        "episodes": [{k: e.get(k) for k in ("id", "summary", "outcome", "sections")}
+                     for e in rep.get("episodes") or [] if isinstance(e, dict)],
+        "touched_sections": rep.get("touched_sections") or [],
+        "results": [{k: r.get(k) for k in keep} for r in rep.get("results") or [] if isinstance(r, dict)],
+        "not_applicable": len(rep.get("not_applicable") or []) + len(rep.get("untouched_not_applicable") or []),
+    }
+
+
+def _process_summary_from_report(rep: Any) -> dict[str, Any] | None:
+    """results.json's per-scenario process_compliance (talk_bench_core ProcessComplianceScenarioSummary),
+    built from a trial's own process_compliance.json, the way the runner builds it at the end of the run."""
+    s = rep.get("summary") if isinstance(rep, dict) else None
+    if not isinstance(s, dict):
+        return None
+    v = s.get("violations") if isinstance(s.get("violations"), dict) else {}
+    return {"process_compliant": s.get("process_compliant"), "status": s.get("status"),
+            "critical_violations": v.get("critical", 0), "major_violations": v.get("major", 0),
+            "minor_violations": v.get("minor", 0), "applicable": s.get("applicable"),
+            "complied": s.get("complied"), "cannot_determine": s.get("cannot_determine"),
+            "compliance_rate": s.get("compliance_rate")}
+
+
+def _write_test_project_config(job_dir: Path, root: Path, ds: dict[str, Any] | None, process_audit: bool,
+                               base: str | None) -> tuple[list[str], dict[str, str]]:
+    """(extra CLI args, extra env) of a test that needs a derived project config (an attack dataset,
+    the process audit, or both), written to the job dir. Neither: the base config as it is, if any."""
+    if not ds and not process_audit:
+        return (["--project-config", base] if base else []), {}
+    base_path = Path(base) if base else root / "talkbench.yaml"
     path = job_dir / "project.yaml"
-    path.write_text(_attack_project_config(Path(base) if base else root / "talkbench.yaml", ds))
-    return ["--project-config", str(path)], _attack_env(root)
+    path.write_text(_derived_project_config(base_path, ds, process_audit))
+    env = _attack_env(root) if ds else {}
+    if process_audit:
+        audit = _process_audit_env(root, base_path)
+        if audit.get("PYTHONPATH") and env.get("PYTHONPATH"):
+            audit["PYTHONPATH"] = os.pathsep.join([env["PYTHONPATH"], audit["PYTHONPATH"]])
+        env.update(audit)
+    return ["--project-config", str(path)], env
 
 
 def _run_attack_dataset(root: Path, run_dir: Path, domain: str | None) -> str | None:
@@ -4219,7 +4418,8 @@ def _test_project() -> dict[str, Any] | None:
     ]
     samples = [{**s, "project": p["name"]} for p in projects for s in _sample_configs(Path(p["id"]))]
     return {**_describe_project(root), "projects": projects, "samples": samples, "domains": _scan_domains(root),
-            "attack_datasets": [_public_attack_dataset(ds) for ds in _attack_datasets(root)]}
+            "attack_datasets": [_public_attack_dataset(ds) for ds in _attack_datasets(root)],
+            "process_audit_domains": _process_audit_domains(root)}
 
 
 def _normalize_agent(raw: Any) -> dict[str, Any]:
@@ -4770,6 +4970,7 @@ def _new_job(**fields: Any) -> dict[str, Any]:
         "progress": {"done": 0, "total": None}, "score": None, "errored": None, "error": None,
         "resume_of": None, "scenario_ids": [], "user_simulator": "talk_bench", "speech_complexity": None,
         "schedule_name": None, "scheduled_for": None, "owner": "", "queued_at": None, "attack_dataset": None,
+        "process_audit": False,
         **fields,
     }
 
@@ -5003,6 +5204,7 @@ def _watch_job(job_id: str, proc: subprocess.Popen | None) -> None:
                 if progress != last_progress:  # only when a scenario started or finished since
                     last_progress = progress
                     _sync_job_run(job)
+                    _audit_finished_trials(job)
             except Exception as e:
                 job["error"] = f"archive snapshot failed: {e}"
         if not alive:
@@ -5091,6 +5293,7 @@ class TestJobBody(BaseModel):
     user_simulator: str = "talk_bench"  # talk_bench | tau2 (voice agents only)
     speech_complexity: str | None = None  # --speech-complexity, tau2 source only
     attack_dataset: str | None = None  # a talk-bench samples/<name>.project.yaml attack dataset (see _attack_datasets)
+    process_audit: bool = False  # evaluation.process_compliance on; each trial is audited as it ends
     owner: str = ""  # who started it, as typed on the page (no sign-in: a label, not a check)
 
 
@@ -5162,7 +5365,14 @@ def _prepare_test(body: TestJobBody) -> dict[str, Any]:
         if ds["splits"] and not all(p in {s["split"] for s in ds["splits"]} for p in split.split(",")):
             raise HTTPException(status_code=400, detail=f"attack dataset {ds['id']} defines no split {split!r}")
         attack_dataset = ds["id"]
-    return {"attack_dataset": attack_dataset,
+    if body.process_audit:
+        if body.source != "talk_bench":
+            raise HTTPException(status_code=400, detail="the process audit scores talk_bench tasks only")
+        if domain not in _process_audit_domains(root):
+            raise HTTPException(status_code=400, detail=(
+                f"the process audit has no ruleset for --domain {domain} "
+                f"(it has: {', '.join(_process_audit_domains(root)) or 'none'})"))
+    return {"attack_dataset": attack_dataset, "process_audit": bool(body.process_audit),
         "agent": agent, "root": root, "launcher": launcher, "config_text": body.config_text,
         "source": body.source, "domain": domain, "split": split, "scenario_ids": scenario_ids,
         "user_simulator": body.user_simulator, "speech_complexity": speech_complexity,
@@ -5184,7 +5394,7 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
             agent_name=agent["name"], module=agent["module"],
             source=t["source"], domain=t["domain"], split=t["split"], scenario_ids=t["scenario_ids"],
             user_simulator=t["user_simulator"], speech_complexity=t["speech_complexity"],
-            attack_dataset=t.get("attack_dataset"), **fields,
+            attack_dataset=t.get("attack_dataset"), process_audit=bool(t.get("process_audit")), **fields,
         )
         d = _job_dir(job["id"])
         d.mkdir(parents=True, exist_ok=True)
@@ -5200,12 +5410,9 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
         if t["speech_complexity"]:
             cmd += ["--speech-complexity", t["speech_complexity"]]
         local_config = _local_project_config(agent) if t["user_simulator"] == "talk_bench" else None
-        env: dict[str, str] = {}
-        if t.get("attack_dataset"):
-            args, env = _write_attack_launch(d, root, _attack_dataset(root, t["attack_dataset"]), local_config)
-            cmd += args
-        elif local_config:
-            cmd += ["--project-config", local_config]
+        ds = _attack_dataset(root, t["attack_dataset"]) if t.get("attack_dataset") else None
+        args, env = _write_test_project_config(d, root, ds, bool(t.get("process_audit")), local_config)
+        cmd += args
         _enqueue_job(job, cmd, root, agent, env)
     _dispatch_queue()
     return job
@@ -5362,16 +5569,22 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
             raise HTTPException(status_code=500, detail="neither uv nor .venv/bin/talk-bench was found for this checkout")
         # an attack run registers its dataset again (custom_scenarios), or --resume finds the domain's own tasks
         attack = fields.pop("attack_dataset", None) or _run_attack_dataset(root, Path(run_dir), fields.get("domain"))
+        # a run that had the process audit keeps it: the resumed trials are audited too
+        audit = bool(fields.pop("process_audit", None)) or _run_process_audit_on(Path(run_dir))
         job = _new_job(**fields, project=str(root), project_name=root.name, user_simulator=user_simulator,
-                       run_dir=run_dir, in_archive=_in_archive(run_dir), attack_dataset=attack)
+                       run_dir=run_dir, in_archive=_in_archive(run_dir), attack_dataset=attack,
+                       process_audit=audit)
         _job_dir(job["id"]).mkdir(parents=True, exist_ok=True)
         if config_text:
             (_job_dir(job["id"]) / "agent.yaml").write_text(config_text)
-        cmd, env = [*launcher, "run", "--resume", run_dir], {}
-        if attack:
-            args, env = _write_attack_launch(_job_dir(job["id"]), root, _attack_dataset(root, attack),
-                                             _local_project_config(agent) if user_simulator == "talk_bench" else None)
+        cmd = [*launcher, "run", "--resume", run_dir]
+        if attack or audit:
+            args, env = _write_test_project_config(
+                _job_dir(job["id"]), root, _attack_dataset(root, attack) if attack else None, audit,
+                _local_project_config(agent) if user_simulator == "talk_bench" else None)
             cmd += args
+        else:
+            env = {}
         _enqueue_job(job, cmd, root, agent, env)
     _dispatch_queue()
     return job
@@ -5399,7 +5612,7 @@ def api_resume_test(job_id: str, body: OwnerBody | None = None):
         config.read_text() if config.is_file() else None, resume_of=parent["id"], owner=owner,
         **{k: parent.get(k) for k in (
             "runs_root", "agent_name", "module", "source", "domain", "split", "scenario_ids", "speech_complexity",
-            "attack_dataset",
+            "attack_dataset", "process_audit",
         )},
     )
     return {"job": _public_job(job)}
@@ -5717,7 +5930,8 @@ def _schedule_fields(body: ScheduleBody) -> dict[str, Any]:
         "agent_name": t["agent"]["name"], "module": t["agent"]["module"],
         "test": {
             k: t[k] for k in
-            ("config_text", "source", "domain", "split", "scenario_ids", "user_simulator", "speech_complexity")
+            ("config_text", "source", "domain", "split", "scenario_ids", "user_simulator", "speech_complexity",
+             "attack_dataset", "process_audit")
         },
     }
 

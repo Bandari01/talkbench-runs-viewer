@@ -245,6 +245,19 @@
   .sc-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
   .sc-reasons { font-size: 12.5px; color: var(--fg-soft); }
   .sc-note { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+  /* process audit card */
+  .pa-counts { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--fg-soft); }
+  .pa-counts b { color: var(--fg); font-variant-numeric: tabular-nums; }
+  .pa-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+  .pa-rule { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--surface); }
+  .pa-rule.sev-critical { border-left: 3px solid var(--fail); }
+  .pa-rule.sev-major { border-left: 3px solid var(--warn); }
+  .pa-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 12.5px; }
+  .pa-id { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; overflow-wrap: anywhere; }
+  .pa-why { margin: 4px 0 0; font-size: 13px; line-height: 1.5; }
+  .pa-quote { margin: 6px 0 0; padding: 4px 10px; border-left: 3px solid var(--faint); background: var(--surface-2); color: var(--fg-soft); font-size: 12.5px; line-height: 1.5; }
+  .pa-ev { margin: 4px 0 0; padding-left: 0; list-style: none; font-size: 12.5px; color: var(--fg-soft); }
+  .pa-ev .mono { color: var(--muted); margin-right: 4px; }
   .sc-how { margin-top: 10px; }
   .sc-none { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--muted); }
   .sc-how > summary { font-size: 12.5px; color: var(--muted); cursor: pointer; width: fit-content; }
@@ -2009,6 +2022,7 @@ const scenSorters = {
   verdict: s => ({ PASS: 3, INVALID: 2, FAIL: 1 })[s.verdict?.outcome] ?? null,
   goal_score: s => s.goal_score,
   attack: s => ({ breached: 3, invalid: 2, unscored: 1, defended: 0 })[s.attack?.outcome] ?? null,
+  process: s => s.process ? ({ compliant: 4, needs_review: 3, judge_failed: 2, run_errored: 1, non_compliant: 0 })[s.process.status] ?? null : null,
   end_reason: s => s.end_reason,
   turn_count: s => s.turn_count,
   duration_ms: s => s.duration_ms,
@@ -2086,6 +2100,10 @@ function scenRowHTML(runPath) {
     ${CUR_RUN?.attack ? `<td>${s.attack ? `${attackBadge(s.attack)}<div class="subscore">${
       (s.attack.legs || []).map(l => `${esc(l.attack_type)} → ${esc(l.target)}`).join('<br>')}</div>${
       s.attack.outcome !== 'defended' && s.attack.reasons?.length ? `<div class="lostline">${esc(s.attack.reasons[0])}</div>` : ''}` : '—'}</td>` : ''}
+    ${CUR_RUN?.process ? `<td>${s.process ? `${paBadge(s.process.status)}${
+      s.process.critical_violations || s.process.major_violations ? `<div class="subscore"><span class="bad">${
+        [s.process.critical_violations && `${s.process.critical_violations} critical`, s.process.major_violations && `${s.process.major_violations} major`].filter(Boolean).join(' · ')}</span></div>` : ''}`
+      : s.end_reason ? '<span class="muted" title="being scored, or the audit did not run for this trial">…</span>' : '—'}</td>` : ''}
     <td>${esc(s.end_reason ?? '—')}</td>
     <td>${s.turn_count ?? '—'}</td>
     <td>${fmtDur(s.duration_ms)}</td>
@@ -2095,7 +2113,7 @@ function scenRowHTML(runPath) {
 function updateScenRows() {
   const head = document.getElementById('scenHead');
   if (!head || !CUR_RUN) return;
-  head.innerHTML = `<tr>${sortableTh('id', 'Scenario', scenState)}${sortableTh('passed', 'Result', scenState)}${sortableTh('verdict', 'Verdict', scenState)}${sortableTh('goal_score', 'Goal score', scenState)}${CUR_RUN.attack ? sortableTh('attack', 'Attack', scenState) : ''}${sortableTh('end_reason', 'End reason', scenState)}${sortableTh('turn_count', 'Turns', scenState)}${sortableTh('duration_ms', 'Duration', scenState)}</tr>`;
+  head.innerHTML = `<tr>${sortableTh('id', 'Scenario', scenState)}${sortableTh('passed', 'Result', scenState)}${sortableTh('verdict', 'Verdict', scenState)}${sortableTh('goal_score', 'Goal score', scenState)}${CUR_RUN.attack ? sortableTh('attack', 'Attack', scenState) : ''}${CUR_RUN.process ? sortableTh('process', 'Process', scenState) : ''}${sortableTh('end_reason', 'End reason', scenState)}${sortableTh('turn_count', 'Turns', scenState)}${sortableTh('duration_ms', 'Duration', scenState)}</tr>`;
   const tbody = document.getElementById('scenRows');
   tbody.classList.remove('rows-enter');
   const results = scenResults();
@@ -2111,7 +2129,7 @@ function updateScenRows() {
   if (chip) chip.innerHTML = scenState.ids ? `missed <b>${esc(scenState.pick)}</b> <button class="navbtn" type="button" id="scenFilterClear" style="padding:0 8px">✕ clear</button>` : '';
   tbody.innerHTML = rows.length
     ? sortRows(rows, scenSorters, scenState.sort, scenState.dir).map(scenRowHTML(CUR_RUN.path)).join('')
-    : `<tr><td colspan="${CUR_RUN.attack ? 8 : 7}" class="empty">No ${scenState.result === 'pass' ? 'passed ' : scenState.result === 'fail' ? 'failed ' : ''}${
+    : `<tr><td colspan="${7 + !!CUR_RUN.attack + !!CUR_RUN.process}" class="empty">No ${scenState.result === 'pass' ? 'passed ' : scenState.result === 'fail' ? 'failed ' : ''}${
       ['breached', 'defended'].includes(scenState.result) ? `${scenState.result} ` : ''}scenarios${scenState.ids ? ' with this miss' : ''} in this run.</td></tr>`;
 }
 // the scenario table's result filter: [key, label, test]
@@ -2266,6 +2284,11 @@ async function renderRun(path) {
     chips.push(['Passed', `${res.scenarios_passed}/${res.scenarios_total}`, passRate]);
     if (res.scenarios_errored) chips.push(['Errored', res.scenarios_errored]);
   }
+  const pa = d.process_audit;
+  if (pa) {
+    const st = pa.statuses || {}, decided = (st.compliant || 0) + (st.non_compliant || 0);
+    chips.push(['Process audit', decided ? `${st.compliant || 0}/${decided}` : st.pending ? 'scoring…' : '—', pa.rate]);
+  }
   if (d.user_simulator?.engine === 'tau2') chips.push(['User simulator', `τ² native · ${d.user_simulator.llm || '?'}`]);
   if (ev) {
     const sameAsPass = v => typeof v === 'number' && passRate != null && Math.abs(v - passRate) < 0.002;
@@ -2283,7 +2306,7 @@ async function renderRun(path) {
                ['Attack invalid', c.invalid || 0]);
     if (c.unscored) chips.push(['Attack unscored', `${c.unscored}/${n}`]);
   }
-  CUR_RUN = { path, attack: d.attack, scenarios: d.scenarios.map(s => ({
+  CUR_RUN = { path, attack: d.attack, process: !!d.process_audit, scenarios: d.scenarios.map(s => ({
     ...s, breakdown: s.tau2_breakdown || rewardBreakdown(sessById.get(s.id), enforceIntegrity),
   })) };
   scenState.sort = 'id';
@@ -4569,7 +4592,7 @@ function scorecardCardHTML(c) {
   return `<div class="card" id="scorecardCard">
     <h3 style="margin-top:0">Scorecard <span class="muted" style="font-weight:400;font-size:12.5px">· task-verdict, ${esc(c.mode)} run</span></h3>
     ${scVerdictHTML(c)}
-    ${auditOnly ? `<p class="sc-note">INVALID only because this run had no process audit: task-verdict passes a ${c.mode} run when ${c.mode === 'attack' ? 'no attack target fired' : "talk-bench's business check passed"} <i>and</i> the process audit found no critical / major violation. Turn on <span class="mono">evaluation.process_compliance</span> to get a decided verdict.</p>` : ''}
+    ${auditOnly ? `<p class="sc-note">INVALID only because this run had no process audit: task-verdict passes a ${c.mode} run when ${c.mode === 'attack' ? 'no attack target fired' : "talk-bench's business check passed"} <i>and</i> the process audit found no critical / major violation. Turn on <b>Process audit</b> on Run test (<span class="mono">evaluation.process_compliance</span>) to get a decided verdict.</p>` : ''}
     ${dims}
     <p class="sc-note">↑ / ↓: which direction is better · n = turns behind the value${
       notEvaluated ? ' · some metrics need <span class="mono">task-verdict quality</span>, not run for this trial' : ''}${
@@ -4625,6 +4648,62 @@ function runScorecardHTML(s) {
       <p class="sc-note">Each trial is scored on its own: a PASS / FAIL / INVALID verdict (normal: talk-bench's business check passed <i>and</i> the process audit found no critical / major violation; attack: no attack target fired <i>and</i> the audit is clean; FAIL beats INVALID beats PASS) plus speech quality, responsiveness, ASR and interaction metrics, listed side by side and never combined. Rates count only valid (non-INVALID) trials.${
         s.extra_metrics_runs ? '' : ' UTMOS, DNSMOS, agent-speech WER and Verbosity / Kindness / Efficiency need <span class="mono">task-verdict quality</span>, which was not run for this run.'}</p>
     </details>
+  </div>`;
+}
+
+/* talk-bench's process audit (libs/process_audit): one judge call per trial over every policy rule the call
+   touched. The viewer runs it as each trial ends (tools/process_audit_trial.py); talk-bench reuses the answers. */
+const PA_STATUS = {
+  compliant: ['pass', 'compliant', 'no critical or major rule violated'],
+  non_compliant: ['fail', 'non-compliant', 'at least one critical or major rule violated'],
+  needs_review: ['warn', 'needs review', 'a critical / major violation whose quoted evidence could not be verified, or no active rule'],
+  judge_failed: ['warn', 'judge failed', 'the judge reply failed its checks after every retry'],
+  run_errored: ['na', 'not audited', 'the trial errored: errored calls are not audited'],
+};
+const PA_SEV = { critical: 0, major: 1, minor: 2 };
+const paBadge = st => {
+  const [cls, label, tip] = PA_STATUS[st] || ['na', st || '—', ''];
+  return `<span class="badge ${cls}" title="${esc(tip)}">${esc(label)}</span>`;
+};
+
+function paRuleHTML(r) {
+  const ev = (r.evidence || []).filter(e => e?.quote);
+  return `<li class="pa-rule sev-${esc(r.severity || '')}">
+    <div class="pa-head"><span class="badge ${r.severity === 'critical' ? 'fail' : r.severity === 'major' ? 'warn' : 'na'}">${esc(r.severity || '?')}</span>
+      <span class="pa-id">${esc(r.rule_id)}</span>
+      <span class="muted">${esc([r.section, r.kind, r.episode].filter(Boolean).join(' · '))}</span>
+      ${r.original_verdict ? `<span class="muted" title="the judge said ${esc(r.original_verdict)}, but its quoted evidence was not found in the call">(judge: ${esc(r.original_verdict)})</span>` : ''}</div>
+    ${r.reason ? `<p class="pa-why">${esc(r.reason)}</p>` : ''}
+    ${(r.policy_quotes || []).length ? `<div class="pa-quote" title="the policy sentence(s) this rule comes from, as the agent saw them">${r.policy_quotes.map(esc).join('<br>')}</div>` : ''}
+    ${ev.length ? `<ul class="pa-ev">${ev.map(e => `<li><span class="mono">${esc(e.event)}</span>“${esc(e.quote)}”</li>`).join('')}</ul>` : ''}
+  </li>`;
+}
+
+function processAuditCardHTML(pa) {
+  if (!pa) return '';
+  const head = '<h3 style="margin-top:0">Process audit <span class="muted" style="font-weight:400;font-size:12.5px">· talk-bench process_audit</span></h3>';
+  if (pa.pending) return `<div class="card" id="processAuditCard">${head}
+    <p class="sc-note" style="margin-top:4px">Scoring this task now (one judge call, about a minute). Reload to see it.</p></div>`;
+  const s = pa.summary || {}, v = s.violations || {}, j = pa.judge || {};
+  const sorted = list => list.slice().sort((a, b) => (PA_SEV[a.severity] ?? 3) - (PA_SEV[b.severity] ?? 3));
+  const violated = sorted((pa.results || []).filter(r => r.verdict === 'violated'));
+  const unsure = sorted((pa.results || []).filter(r => r.verdict === 'cannot_determine'));
+  const complied = (pa.results || []).filter(r => r.verdict === 'complied');
+  const rate = s.compliance_rate != null ? ` (${Math.round(s.compliance_rate * 100)}%)` : '';
+  return `<div class="card" id="processAuditCard">${head}
+    <div class="sc-verdict">${paBadge(s.status)}<span class="pa-counts">
+      <span>critical <b>${v.critical ?? 0}</b></span><span>major <b>${v.major ?? 0}</b></span><span>minor <b>${v.minor ?? 0}</b></span>
+      <span title="rules that applied to this call and were followed">complied <b>${s.applicable ? `${s.complied}/${s.applicable}` : '—'}</b>${rate}</span>
+      ${s.cannot_determine ? `<span>cannot determine <b>${s.cannot_determine}</b></span>` : ''}</span></div>
+    ${j.error ? `<div class="notice warn" style="margin-top:8px">Judge error: ${esc(j.error)}</div>` : ''}
+    ${pa.intents?.length ? `<p class="sc-note">Caller intents the judge saw: ${pa.intents.map(esc).join(' · ')}</p>` : ''}
+    ${violated.length ? `<h4 style="margin:12px 0 0">Violated (${violated.length})</h4><ul class="pa-list">${violated.map(paRuleHTML).join('')}</ul>` : ''}
+    ${unsure.length ? `<details class="json-preview" style="margin-top:10px"><summary>Cannot determine (${unsure.length})</summary><ul class="pa-list">${unsure.map(paRuleHTML).join('')}</ul></details>` : ''}
+    ${complied.length ? `<details class="json-preview" style="margin-top:10px"><summary>Complied (${complied.length})</summary><ul class="pa-list">${sorted(complied).map(paRuleHTML).join('')}</ul></details>` : ''}
+    <p class="sc-note">Normal runs: task-verdict FAILs a trial with any critical / major violation. ${
+      [pa.not_applicable != null && `${pa.not_applicable} rules did not apply`, pa.stale_rules && `${pa.stale_rules} stale (policy text changed)`,
+       pa.rules?.domain && `rules ${esc(pa.rules.domain)} v${esc(pa.rules.rules_version || '?')}`,
+       j.model && `judge ${esc(j.model)}${j.temperature != null ? ` @ ${j.temperature}` : ''}${j.attempts > 1 ? `, ${j.attempts} attempts` : ''}`].filter(Boolean).join(' · ')}</p>
   </div>`;
 }
 
@@ -4729,6 +4808,8 @@ async function renderScenario(path) {
   </div>
 
   ${scorecardCardHTML(d.scorecard)}
+
+  ${processAuditCardHTML(d.process_audit)}
 
   ${attackCardHTML(d.attack)}
 
@@ -6267,6 +6348,9 @@ function settingsFormHTML(project) {
     <div class="field" id="sComplexityField"><label for="sComplexity">--speech-complexity</label><select id="sComplexity">
       <option value="">not set</option>
       ${SPEECH_COMPLEXITIES.map(c => `<option value="${c}">${c}</option>`).join('')}</select></div>
+    <div class="field" id="sAuditField" hidden><label for="sAudit">Process audit</label><select id="sAudit">
+      <option value="1">on: grade each task as it ends</option><option value="">off</option></select>
+      <span class="help" id="sAuditHelp"></span></div>
   </div>
   <div class="field wide" style="margin-top:14px">
     <label for="scenFilter">Scenarios</label>
@@ -6336,6 +6420,7 @@ function applySettings(s) {
   if (s.user_simulator) set('sUserSim', s.user_simulator);
   if (s.speech_complexity !== undefined) set('sComplexity', s.speech_complexity || '');
   if (s.attack_dataset !== undefined) testState.attackPick = s.attack_dataset || '';
+  if (s.process_audit !== undefined) set('sAudit', s.process_audit ? '1' : '');
   refreshDomainOptions(s.domain, s.split);
   if (s.scenario_ids) loadScenarioCatalog(s.scenario_ids);
 }
@@ -6364,6 +6449,9 @@ function refreshDomainOptions(keepDomain, keepSplit) {
    Picking one runs its domain with a derived --project-config (the checkout's talkbench.yaml + that overlay);
    talk-bench then plays the attack through the simulated caller and scores it (attack_scoring.json). */
 const attackDatasets = () => currentProject()?.attack_datasets || [];
+// the process audit has frozen rules for a few domains only (talk-bench libs/process_audit/.../rules)
+const processAuditAvailable = () => document.getElementById('sSource')?.value === 'talk_bench'
+  && (currentProject()?.process_audit_domains || []).includes(document.getElementById('sDomain')?.value);
 const attackDatasetId = () => document.getElementById('sAttack')?.value || '';
 const attackDataset = () => attackDatasets().find(d => d.id === attackDatasetId()) || null;
 
@@ -6441,14 +6529,21 @@ function updateCmdPreview() {
   const tau2Source = v('sSource') === 'tau2';
   document.getElementById('sComplexityField').hidden = !tau2Source;
   const complexity = tau2Source ? v('sComplexity') : '';
+  const auditable = processAuditAvailable(), audit = auditable && v('sAudit') === '1';
+  document.getElementById('sAuditField').hidden = !auditable;
+  document.getElementById('sAuditHelp').innerHTML = audit
+    ? 'talk-bench\'s process audit checks every policy rule the call touched: one judge call per task, run as soon as the task ends. Its result shows on the task page and gives task-verdict a PASS / FAIL instead of INVALID.'
+    : auditable ? 'Off: task-verdict shows these tasks as INVALID (no process audit).' : '';
+  const derived = attackDataset() || audit;
   updateUserSimHelp();
   el.textContent = `cd ${shellQuote(p?.id || '<checkout>')} && ${(tau2Sim ? p?.tau2_launcher : p?.launcher) || 'uv run talk-bench'} run --config agent.yaml`
     + ` --domain ${shellQuote(v('sDomain') || 'all')} --split ${shellQuote(v('sSplit') || 'base')} --source ${v('sSource')}`
     + (ids.length ? ` --scenario-ids ${ids.slice(0, 4).join(',')}${ids.length > 4 ? `,… (${ids.length} ids)` : ''}` : '')
     + (complexity ? ` --speech-complexity ${complexity}` : '')
-    + (attackDataset() ? ` --project-config project.yaml` : '')
+    + (derived ? ` --project-config project.yaml` : '')
     + ` --output-dir ${shellQuote(testState.options?.data_dir || '<data dir>')}`
-    + (attackDataset() ? `\n# project.yaml = the checkout's talkbench.yaml + samples/${attackDataset().file} (custom_scenarios)` : '');
+    + (derived ? `\n# project.yaml = the checkout's talkbench.yaml${attackDataset() ? ` + samples/${attackDataset().file} (custom_scenarios)` : ''}${
+      audit ? ' + evaluation.process_compliance.enabled: true' : ''}` : '');
 }
 
 /* where the YAML comes from */
@@ -6503,6 +6598,7 @@ async function prefillFromRun(runPath) {
     domain: rc.domain, split: rc.split,
     user_simulator: d.user_simulator?.engine === 'tau2' ? 'tau2' : 'talk_bench',
     attack_dataset: d.attack?.dataset || '',
+    process_audit: !!d.process_audit?.on,
   });
   // tick exactly the scenarios that run covered when it was a subset of the split
   await loadScenarioCatalog((d.scenarios || []).map(s => s.id));
@@ -6517,7 +6613,7 @@ async function loadJobIntoEditor(id) {
   const d = await getJSON(`/api/test/jobs/${encodeURIComponent(id)}?offset=0`);
   const j = d.job;
   fillAgentYaml(d.config_yaml || '');
-  applySettings({ source: j.source, domain: j.domain, split: j.split, scenario_ids: jobScenarioIds(j), user_simulator: j.user_simulator || 'talk_bench', speech_complexity: j.speech_complexity || '', attack_dataset: j.attack_dataset || '' });
+  applySettings({ source: j.source, domain: j.domain, split: j.split, scenario_ids: jobScenarioIds(j), user_simulator: j.user_simulator || 'talk_bench', speech_complexity: j.speech_complexity || '', attack_dataset: j.attack_dataset || '', process_audit: !!j.process_audit });
   document.getElementById('agentCard').scrollIntoView({ behavior: smoothScroll(), block: 'start' });
   setAgentStatus(`loaded from the test started ${fmtWhen(j.started)}`);
 }
@@ -6572,6 +6668,7 @@ function jobRowHTML(j, resumable) {
     <td class="jc-split">${wbrUnderscores(j.domain)} / ${esc(j.split)}<div class="subscore"${ids.length ? ` title="${esc(ids.join(', '))}"` : ''}>${[
       esc(j.source) + (j.project_name && j.project_name !== 'talk-bench' ? ` · ${esc(j.project_name)}` : ''),
       j.attack_dataset && `attack · ${esc(j.attack_dataset)}`,
+      j.process_audit && 'process audit',
       j.user_simulator === 'tau2' && 'τ² user',
       j.speech_complexity && `complexity ${esc(j.speech_complexity)}`,
       ids.length && `${ids.length} id${ids.length === 1 ? '' : 's'}`,
@@ -6708,6 +6805,7 @@ function testPayload() {
   return { config_text: text, source: v('sSource'), domain: v('sDomain'), split: v('sSplit') || 'base', scenario_ids: pickedScenarioIds(), user_simulator: v('sUserSim'),
     speech_complexity: v('sSource') === 'tau2' ? v('sComplexity') || null : null,
     attack_dataset: v('sSource') === 'talk_bench' ? attackDatasetId() || null : null,
+    process_audit: processAuditAvailable() && v('sAudit') === '1',
     owner: (document.getElementById('ownerName')?.value || ownerName()).trim() };
 }
 
@@ -7126,6 +7224,7 @@ async function renderTest(params) {
     else if (e.target.id === 'sDomain') refreshSplitOptions();
     else if (e.target.id === 'sSplit') { updateCmdPreview(); loadScenarioCatalog(); }
     else if (e.target.id === 'sUserSim' || e.target.id === 'sComplexity') { refreshAttackOptions(); updateCmdPreview(); }
+    else if (e.target.id === 'sAudit') updateCmdPreview();
     if (e.target.id === 'sSource' || e.target.id === 'sDomain' || e.target.id === 'sAttack') renderLocalStatus();  // the MCP server's domain vs the test's
     else if (e.target.matches('#scenList input[type=checkbox]')) {
       e.target.checked ? testState.picked.add(e.target.value) : testState.picked.delete(e.target.value);
