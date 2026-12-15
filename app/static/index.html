@@ -841,6 +841,24 @@
   .cmp-tr-body .turn > div { max-width: 88%; }
   .cmp-sid { padding: 0; border: 0; background: none; color: var(--link); font: inherit; cursor: pointer; text-align: left; }
   .cmp-sid:hover { text-decoration: underline; }
+  /* the two sides' scores of the open scenario: one row per score, the rows that differ marked */
+  .cmp-sc { margin: 0 0 12px; border: 1px solid var(--border-soft); border-radius: 10px; }
+  .cmp-sc > summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; cursor: pointer; font-weight: 600; font-size: 13px; }
+  .cmp-sc > summary .muted { font-weight: 400; font-size: 12px; }
+  .cmp-sc > summary label { margin-left: auto; font-weight: 400; }
+  .cmp-sc-wrap { max-height: 46vh; overflow: auto; border-top: 1px solid var(--border-soft); }
+  .cmp-sc table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12.5px; }
+  .cmp-sc th, .cmp-sc td { padding: 5px 10px; border-bottom: 1px solid var(--border-soft); text-align: left; vertical-align: top; }
+  .cmp-sc thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); font-weight: 600; }
+  .cmp-sc col.c-v { width: 17%; }
+  .cmp-sc col.c-d { width: 13%; }
+  .cmp-sc td:first-child { overflow-wrap: anywhere; }
+  .cmp-sc .cmp-sc-lbl { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .cmp-sc .cmp-sc-ch { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: var(--surface-3); color: var(--fg-soft); font-size: 10.5px; }
+  .cmp-sc tr.grp td { background: var(--surface-2); color: var(--muted); font-size: 11.5px; font-weight: 600; }
+  .cmp-sc tr.diff:not(.grp) td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
+  .cmp-sc.diff-only tbody tr:not(.diff) { display: none; }
+  .cmp-sc .cmp-sc-same { color: var(--faint); }
   #cmpRows tr.sel td { background: color-mix(in srgb, var(--link) 9%, transparent); }
   @media (max-width: 900px) {
     .cmp-tr-cols { grid-template-columns: minmax(0, 1fr); }
@@ -3313,7 +3331,7 @@ async function renderCompare(params) {
    Each side is that run's own /api/scenario, drawn by renderTimeline without audio alignment, so
    both columns count time from their first event. The open scenario rides in the hash (&s=) via
    replaceState: a reload or a shared link reopens it without re-rendering the page. */
-const cmpTrState = { sid: null, hops: false, llm: false, sync: false };
+const cmpTrState = { sid: null, hops: false, llm: false, sync: false, scoreDiffOnly: false, scoresOpen: true };
 const cmpTrCache = new Map();  // "<run>/<scenario>" → /api/scenario promise, for stepping back and forth
 
 function cmpTrFetch(path) {
@@ -3377,6 +3395,7 @@ async function openCmpTranscripts(sid, scroll = true) {
       <label class="hop-toggle" id="cmpTrLlmL" hidden title="本地 LLM 代理记录的每次模型调用"><input type="checkbox" id="cmpTrLlm"${cmpTrState.llm ? ' checked' : ''}> LLM 调用</label>
       <button class="icon-btn cmp-tr-close" type="button" id="cmpTrClose" title="关闭" aria-label="Close transcripts">${ICONS.x}</button>
     </div>
+    <div id="cmpTrScores"></div>
     <div class="cmp-tr-cols">${cmpTrColHTML('a', d.a, row?.a, sid)}${cmpTrColHTML('b', d.b, row?.b, sid)}</div>`;
   box.querySelectorAll('[data-go]').forEach(btn => btn.addEventListener('click', () => btn.dataset.go && openCmpTranscripts(btn.dataset.go, false)));
   document.getElementById('cmpTrClose').addEventListener('click', closeCmpTranscripts);
@@ -3403,14 +3422,14 @@ async function openCmpTranscripts(sid, scroll = true) {
   };
   if (scroll) box.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 
-  await Promise.all(['a', 'b'].map(async side => {
+  const loaded = await Promise.all(['a', 'b'].map(async side => {
     const col = box.querySelector(`.cmp-tr-col[data-side="${side}"]`);
     let sd;
     try {
       sd = await cmpTrFetch(`${d[side].path}/${sid}`);
     } catch (e) {
       if (seq === routeSeq && cmpTrState.sid === sid) col.querySelector('.cmp-tr-body').innerHTML = `<p class="muted"><b>Error:</b> ${esc(e.message)}</p>`;
-      return;
+      return null;
     }
     if (seq !== routeSeq || cmpTrState.sid !== sid) return;  // left the page or opened another scenario meanwhile
     const turns = sd.transcript ? sd.transcript.filter(x => x.kind === 'turn').length : sd.conversation?.length || 0;
@@ -3419,7 +3438,153 @@ async function openCmpTranscripts(sid, scroll = true) {
     col.querySelector('.cmp-tr-body').innerHTML = renderTimeline(sd, null);
     if (sd.transcript?.some(x => x.kind === 'note')) document.getElementById('cmpTrHopsL').hidden = false;
     if (sd.llm_calls?.length) document.getElementById('cmpTrLlmL').hidden = false;
+    return sd;
   }));
+  if (seq !== routeSeq || cmpTrState.sid !== sid || !loaded[0] || !loaded[1]) return;
+  const scores = document.getElementById('cmpTrScores');
+  scores.innerHTML = cmpScoresHTML(loaded[0], loaded[1]);
+  scores.querySelector('#cmpScDiff')?.addEventListener('change', e => {
+    cmpTrState.scoreDiffOnly = e.target.checked;
+    scores.querySelector('.cmp-sc').classList.toggle('diff-only', e.target.checked);
+  });
+  scores.querySelector('.cmp-sc')?.addEventListener('toggle', e => { cmpTrState.scoresOpen = e.target.open; });
+}
+
+/* Both sides' scores of one scenario, row by row: outcome, every grading criterion (matched by its
+   channel and id / label, so a task edited between the runs shows a row one side lacks), tool and
+   check totals, experience, then the scorecard's metrics. A row whose two values differ is marked;
+   numbers get B − A colored by which direction is better. */
+const CMP_CH = { must_do: 'must do', must_say: 'must say', action: 'action', db: 'DB', integrity: 'integrity',
+  communicate: 'communicate', nl: 'NL' };
+const CMP_DIM = { speech_quality: 'Speech quality', responsiveness: 'Responsiveness', asr: 'ASR', interaction: 'Interaction' };
+
+function cmpScoresHTML(sa, sb) {
+  const num = v => typeof v === 'number' && isFinite(v) ? v : null;
+  const rows = [];
+  let diffs = 0, grp = null;  // grp: the current group heading, marked when a row under it differs
+  const group = label => { grp = { label, diff: false }; rows.push(grp); };
+  const push = (label, ca, cb, delta, diff, title = '') => {
+    if (diff) { diffs++; if (grp) grp.diff = true; }
+    rows.push(`<tr${diff ? ' class="diff"' : ''}><td${title ? ` title="${esc(title)}"` : ''}><span class="cmp-sc-lbl">${label}</span></td>
+      <td>${ca}</td><td class="cmp-side">${cb}</td><td>${delta}</td></tr>`);
+  };
+  const same = '<span class="cmp-sc-same">=</span>';
+  // fmt: number → text; better: 'high' | 'low' | null (no color)
+  const numRow = (label, va, vb, { fmt = fmtScore, better = 'high' } = {}) => {
+    const [na, nb] = [num(va), num(vb)];
+    if (na == null && nb == null) return;
+    const cell = v => v == null ? '<span class="muted">—</span>' : fmt(v);
+    let delta = '<span class="muted">—</span>', diff = na !== nb;
+    if (na != null && nb != null) {
+      const dd = nb - na;
+      diff = fmt(na) !== fmt(nb);  // equal as shown (0.9912 vs 0.9905 → 0.99): not a difference
+      const cls = !diff || !better ? '' : (better === 'high') === (dd > 0) ? 'up' : 'down';
+      delta = diff ? `<span class="cmp-delta ${cls}">${dd > 0 ? '+' : '−'}${fmt(Math.abs(dd))}</span>` : same;
+    }
+    push(esc(label), cell(na), cell(nb), delta, diff);
+  };
+  const textRow = (label, va, vb, cellFn = v => esc(v ?? '—')) => {
+    if (va == null && vb == null) return;
+    const diff = String(va ?? '') !== String(vb ?? '');
+    push(esc(label), cellFn(va), cellFn(vb), diff ? '<span class="cmp-delta">≠</span>' : same, diff);
+  };
+  // a criterion: ✓ / ✗ / · (not judged), its detail on hover; the delta says which way B moved
+  const markRow = (label, ia, ib, title) => {
+    const st = it => !it ? null : it.met === true ? 'ok' : it.met === false ? 'bad' : 'unk';
+    const cell = it => !it ? '<span class="muted" title="not a criterion in this run">—</span>'
+      : tpMark(st(it), [it.detail, it.score != null ? `score ${it.score}` : ''].filter(Boolean).join(' · ') || (it.met ? 'met' : 'not met'));
+    const [a, b] = [st(ia), st(ib)];
+    const diff = a !== b;
+    const delta = !diff ? same : a === 'ok' && b === 'bad' ? '<span class="cmp-delta down">B 失分</span>'
+      : a === 'bad' && b === 'ok' ? '<span class="cmp-delta up">B 得分</span>' : '<span class="cmp-delta">≠</span>';
+    push(label, cell(ia), cell(ib), delta, diff, title);
+  };
+
+  const tc = s => s.session_result?.task_completion || {};
+  const sum = s => s.scenario_summary || {};
+  const ga = sa.grading, gb = sb.grading;
+  group('Outcome');
+  textRow('Result', sum(sa).passed ?? tc(sa).passed, sum(sb).passed ?? tc(sb).passed, passBadge);
+  textRow('Scorecard', sa.scorecard?.outcome, sb.scorecard?.outcome);
+  numRow('Reward', ga?.reward ?? tc(sa).reward, gb?.reward ?? tc(sb).reward);
+  numRow('Goal score', sum(sa).goal_score, sum(sb).goal_score);
+  if (sum(sa).native_goal_score !== sum(sa).goal_score || sum(sb).native_goal_score !== sum(sb).goal_score)
+    numRow('Native goal', sum(sa).native_goal_score, sum(sb).native_goal_score);
+  if (ga?.gate_passed != null || gb?.gate_passed != null) {
+    textRow('Critical gate', ga?.gate_passed, gb?.gate_passed, v => v == null ? '—' : v ? 'passed' : '<span style="color:var(--fail)">failed</span>');
+    numRow('Pool score', ga?.pool_score, gb?.pool_score);
+  }
+  textRow('Prohibited violated', !!(tc(sa).prohibited_violated || tc(sa).prohibited_communicate_violated),
+    !!(tc(sb).prohibited_violated || tc(sb).prohibited_communicate_violated), v => v ? '<span class="badge fail">yes</span>' : 'no');
+  textRow('End reason', sa.run_meta?.end_reason ?? sum(sa).end_reason, sb.run_meta?.end_reason ?? sum(sb).end_reason);
+  numRow('Turns', sum(sa).turn_count, sum(sb).turn_count, { fmt: v => String(Math.round(v * 10) / 10), better: null });
+  numRow('Duration', sum(sa).total_duration_ms, sum(sb).total_duration_ms, { fmt: fmtDur, better: null });
+
+  const key = it => `${it.channel}|${it.id ?? it.index ?? ''}|${it.id ? '' : it.label}`;
+  const itemsA = ga?.items || [], itemsB = gb?.items || [];
+  if (itemsA.length || itemsB.length) {
+    group(`Grading criteria${ga?.model || gb?.model ? ` · ${ga?.model ?? gb?.model}` : ''}`);
+    const mapB = new Map(itemsB.map(it => [key(it), it]));
+    const seen = new Set();
+    for (const it of [...itemsA, ...itemsB]) {
+      const k = key(it);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const ia = itemsA.find(x => key(x) === k), ib = mapB.get(k);
+      const tag = `<span class="cmp-sc-ch">${esc(CMP_CH[it.channel] || it.channel)}${it.critical ? ' · gate' : ''}</span>`;
+      markRow(tag + esc(it.label), ia, ib, it.label);
+    }
+  }
+
+  group('Tools & checks');
+  const tm = s => sum(s).tool_metrics || {};
+  numRow('Tool recall', tm(sa).recall, tm(sb).recall);
+  numRow('Tool precision', tm(sa).precision, tm(sb).precision);
+  numRow('Tool calls', tm(sa).total_calls, tm(sb).total_calls, { fmt: v => String(v), better: null });
+  const ratio = c => c && c.total ? c.met / c.total : null;
+  const frac = c => c && c.total ? `${c.met}/${c.total}` : null;
+  if (sa.action_checks?.total || sb.action_checks?.total)
+    textRow('Expected actions met', frac(sa.action_checks), frac(sb.action_checks));
+  if (sa.db_checks?.total || sb.db_checks?.total) {
+    textRow('DB assertions met', frac(sa.db_checks), frac(sb.db_checks));
+    numRow('DB score', sa.db_checks?.score ?? ratio(sa.db_checks), sb.db_checks?.score ?? ratio(sb.db_checks));
+  }
+  numRow('State integrity', tc(sa).state_integrity_score, tc(sb).state_integrity_score);
+
+  const sr = s => s.session_result || {};
+  const sub = (s, k) => typeof sr(s)[k] === 'number' ? sr(s)[k] : sr(s)[k]?.score;
+  if (sa.session_result || sb.session_result) {
+    group('Experience (talk-bench evaluation)');
+    numRow('Experience', sub(sa, 'experience'), sub(sb, 'experience'));
+    numRow('Responsiveness', sub(sa, 'responsiveness'), sub(sb, 'responsiveness'));
+    numRow('Customer effort', sub(sa, 'customer_effort'), sub(sb, 'customer_effort'));
+    numRow('Conversation quality', sub(sa, 'conversation_quality'), sub(sb, 'conversation_quality'));
+    if (!(sa.scorecard?.metrics?.voice_consistency || sb.scorecard?.metrics?.voice_consistency))  // else a scorecard row
+      numRow('Voice consistency', sub(sa, 'voice_consistency'), sub(sb, 'voice_consistency'));
+    numRow('Response coverage', sub(sa, 'response_coverage'), sub(sb, 'response_coverage'));
+  }
+
+  const specs = sa.scorecard?.specs?.metrics || sb.scorecard?.specs?.metrics || [];
+  const mv = (s, k) => s.scorecard?.metrics?.[k]?.value;
+  let dim = null;
+  for (const m of specs) {
+    if (num(mv(sa, m.key)) == null && num(mv(sb, m.key)) == null) continue;
+    if (m.dimension !== dim) { dim = m.dimension; group(`Scorecard · ${CMP_DIM[dim] || dim}`); }
+    const fmt = m.unit === 'ms' ? fmtMs : m.unit === 'count' ? v => String(v) : fmtScore;
+    numRow(m.label || m.key, mv(sa, m.key), mv(sb, m.key), { fmt, better: m.higher_is_better == null ? null : m.higher_is_better ? 'high' : 'low' });
+  }
+
+  const on = cmpTrState.scoreDiffOnly;
+  return `<details class="cmp-sc${on ? ' diff-only' : ''}"${cmpTrState.scoresOpen === false ? '' : ' open'}>
+    <summary>Scores ${diffs ? `<span class="badge warn">${diffs} 项不同</span>` : '<span class="muted">两边完全一致</span>'}
+      <label class="hop-toggle" onclick="event.stopPropagation()"><input type="checkbox" id="cmpScDiff"${on ? ' checked' : ''}> 只看不同</label></summary>
+    <div class="cmp-sc-wrap"><table>
+      <colgroup><col><col class="c-v"><col class="c-v"><col class="c-d"></colgroup>
+      <thead><tr><th>Score</th><th>${sideTag('a')}A</th><th class="cmp-side">${sideTag('b')}B</th><th>Δ (B − A)</th></tr></thead>
+      <tbody>${rows.map(r => typeof r === 'string' ? r
+        : `<tr class="grp${r.diff ? ' diff' : ''}"><td colspan="4">${esc(r.label)}</td></tr>`).join('')}</tbody>
+    </table></div>
+  </details>`;
 }
 
 /* ---------- transcript with tool calls merged chronologically ---------- */
