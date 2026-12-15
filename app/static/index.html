@@ -823,6 +823,29 @@
   .cmp-delta.down { color: var(--fail); }
   .cmp-note { font-size: 12.5px; color: var(--fg-soft); background: var(--surface); border: 1px solid var(--border);
               border-radius: 10px; padding: 10px 13px; margin-top: 12px; }
+  /* one scenario's two transcripts side by side, each column scrolling on its own */
+  .cmp-tr { scroll-margin-top: calc(var(--topbar-h) + 8px); }
+  .cmp-tr:not(.show-hops) .hop, .cmp-tr:not(.show-llm) .llm-call { display: none; }
+  .cmp-tr-head { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 10px; }
+  .cmp-tr-head h3 { margin: 0; }
+  .cmp-tr-nav { display: inline-flex; gap: 4px; }
+  .cmp-tr-nav .navbtn { padding: 3px 9px; }
+  .cmp-tr-close { margin-left: auto; }
+  .cmp-tr-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  .cmp-tr-col { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; }
+  .cmp-tr-colhead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 12px; border-bottom: 1px solid var(--border-soft); background: var(--surface-2); font-size: 12.5px; }
+  .cmp-tr-colhead .cmp-tr-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmp-tr-colhead a { margin-left: auto; white-space: nowrap; }
+  .cmp-tr-body { --td-top: 0px; height: calc(100vh - var(--topbar-h) - 160px); min-height: 320px; overflow-y: auto; overscroll-behavior: contain; padding: 4px 12px 12px; }
+  .cmp-tr-body .tool-call, .cmp-tr-body .hop, .cmp-tr-body .llm-call { margin-inline: 6px; }
+  .cmp-tr-body .turn > div { max-width: 88%; }
+  .cmp-sid { padding: 0; border: 0; background: none; color: var(--link); font: inherit; cursor: pointer; text-align: left; }
+  .cmp-sid:hover { text-decoration: underline; }
+  #cmpRows tr.sel td { background: color-mix(in srgb, var(--link) 9%, transparent); }
+  @media (max-width: 900px) {
+    .cmp-tr-cols { grid-template-columns: minmax(0, 1fr); }
+    .cmp-tr-body { height: auto; max-height: 70vh; }
+  }
   @media (max-width: 720px) {
     .cmp-pickers { grid-template-columns: 1fr; }
     .cmp-swap { justify-self: center; transform: rotate(90deg); }
@@ -2575,8 +2598,9 @@ document.addEventListener('toggle', e => {
   const det = e.target;
   if (det.open || det.tagName !== 'DETAILS' || !det.closest('.llm-call')) return;
   const stuckAt = parseFloat(getComputedStyle(det.querySelector(':scope > summary')).top);
-  const top = det.getBoundingClientRect().top;
-  if (Number.isFinite(stuckAt) && top < stuckAt) window.scrollBy(0, top - stuckAt);
+  const pane = det.closest('.cmp-tr-body');  // compare page: the column scrolls, not the window
+  const top = det.getBoundingClientRect().top - (pane ? pane.getBoundingClientRect().top : 0);
+  if (Number.isFinite(stuckAt) && top < stuckAt) (pane || window).scrollBy(0, top - stuckAt);
 }, true);
 
 // one listener for every timeline: fill a call's details the first time they open
@@ -3089,9 +3113,9 @@ function initCmpPicker(side, selected, otherPath, onPick) {
   });
 }
 
-const cmpGoTo = (a, b) => {
-  location.hash = '#/compare' + (a || b ? `?a=${encodeURIComponent(a || '')}&b=${encodeURIComponent(b || '')}` : '');
-};
+const cmpHash = (a, b, s) => '#/compare' + (a || b ? `?a=${encodeURIComponent(a || '')}&b=${encodeURIComponent(b || '')}` : '')
+  + (s ? `&s=${encodeURIComponent(s)}` : '');
+const cmpGoTo = (a, b, s) => { location.hash = cmpHash(a, b, s); };
 
 function cmpMetricRow(label, va, vb, { fmt = fmtScore, better = 'high', note = '' } = {}) {
   const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
@@ -3192,8 +3216,8 @@ function updateCmpRows() {
     ${sortableTh('b_passed', 'Result', cmpState, 'cmp-side')}${sortableTh('b_goal', 'Goal', cmpState)}<th>End reason</th>${sortableTh('b_turns', 'Turns', cmpState)}${sortableTh('b_dur', 'Duration', cmpState)}</tr>`;
   const link = (path, id, inner) => `<a href="${scenHref(path, id)}">${inner}</a>`;
   document.getElementById('cmpRows').innerHTML = sortRows(rows, cmpSorters, cmpState.sort, cmpState.dir).map(r => `
-    <tr>
-      <td class="mono">${esc(r.id)}</td>
+    <tr data-sid="${esc(r.id)}"${r.id === cmpTrState.sid ? ' class="sel"' : ''}>
+      <td class="mono"><button class="cmp-sid" type="button" data-sid="${esc(r.id)}" title="两次 run 的 transcript 并排对比">${esc(r.id)}</button></td>
       <td>${link(a.path, r.id, passBadge(r.a.passed))}</td>
       <td>${fmtScore(r.a.goal_score)}</td><td>${esc(r.a.end_reason ?? '—')}</td>
       <td>${r.a.turn_count ?? '—'}</td><td>${fmtDur(r.a.duration_ms)}</td>
@@ -3231,7 +3255,7 @@ async function renderCompare(params) {
   <div id="cmpBody"></div>`);
   initCmpPicker('a', a, b, path => cmpGoTo(path, b));
   initCmpPicker('b', b, a, path => cmpGoTo(a, path));
-  document.getElementById('cmpSwap').addEventListener('click', () => cmpGoTo(b, a));
+  document.getElementById('cmpSwap').addEventListener('click', () => cmpGoTo(b, a, params.get('s')));
 
   const body = document.getElementById('cmpBody');
   if (!a || !b) { body.innerHTML = '<div class="card muted">Pick two runs above.</div>'; return; }
@@ -3246,6 +3270,8 @@ async function renderCompare(params) {
   }
   if (seq !== routeSeq) return;  // navigated away (or picked another pair) while it loaded
   CUR_CMP = d;
+  cmpTrState.sid = null;
+  cmpTrCache.clear();
   cmpState.sort = 'id';
   cmpState.dir = 1;
   setTopTitle('Compare', `${cmpShortName(d.a)} vs ${cmpShortName(d.b)}`);
@@ -3268,12 +3294,132 @@ async function renderCompare(params) {
         <tbody id="cmpRows"></tbody>
       </table>
     </div>
-  </div>`;
+  </div>
+  <div class="card cmp-tr${cmpTrState.hops ? ' show-hops' : ''}${cmpTrState.llm ? ' show-llm' : ''}" id="cmpTr" hidden></div>`;
   document.getElementById('cmpDiffOnly').addEventListener('change', e => {
     cmpState.diffOnly = e.target.checked;
     updateCmpRows();
   });
+  document.getElementById('cmpRows').addEventListener('click', e => {
+    const btn = e.target.closest('.cmp-sid');
+    if (btn) openCmpTranscripts(btn.dataset.sid);
+  });
   updateCmpRows();
+  const s = params.get('s');
+  if (s && d.scenarios.some(r => r.id === s)) openCmpTranscripts(s, false);
+}
+
+/* ---------- one scenario's transcripts from both runs, side by side ----------
+   Each side is that run's own /api/scenario, drawn by renderTimeline without audio alignment, so
+   both columns count time from their first event. The open scenario rides in the hash (&s=) via
+   replaceState: a reload or a shared link reopens it without re-rendering the page. */
+const cmpTrState = { sid: null, hops: false, llm: false, sync: false };
+const cmpTrCache = new Map();  // "<run>/<scenario>" → /api/scenario promise, for stepping back and forth
+
+function cmpTrFetch(path) {
+  if (!cmpTrCache.has(path)) {
+    if (cmpTrCache.size > 40) cmpTrCache.delete(cmpTrCache.keys().next().value);
+    const p = getJSON('/api/scenario?path=' + encodeURIComponent(path));
+    p.catch(() => cmpTrCache.delete(path));
+    cmpTrCache.set(path, p);
+  }
+  return cmpTrCache.get(path);
+}
+
+// the order the table shows (sort, "only where they disagree"), else every shared scenario
+function cmpTrOrder() {
+  const shown = [...document.querySelectorAll('#cmpRows tr[data-sid]')].map(tr => tr.dataset.sid);
+  return shown.length ? shown : (CUR_CMP?.scenarios || []).map(r => r.id);
+}
+
+function closeCmpTranscripts() {
+  const box = document.getElementById('cmpTr');
+  cmpTrState.sid = null;
+  scenKeyNav = null;
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+  document.querySelectorAll('#cmpRows tr.sel').forEach(tr => tr.classList.remove('sel'));
+  if (CUR_CMP) history.replaceState(null, '', cmpHash(CUR_CMP.a.path, CUR_CMP.b.path));
+}
+
+function cmpTrColHTML(side, sideInfo, cell, sid) {
+  return `<div class="cmp-tr-col" data-side="${side}">
+    <div class="cmp-tr-colhead">${sideTag(side)}<span class="cmp-tr-name" title="${esc(sideInfo.path)}">${esc(cmpShortName(sideInfo))}</span>
+      ${passBadge(cell?.passed)}
+      <span class="muted">goal ${fmtScore(cell?.goal_score)} · ${esc(cell?.end_reason ?? '—')} · ${fmtDur(cell?.duration_ms)}</span>
+      <span class="muted cmp-tr-count"></span>
+      <a href="${scenHref(sideInfo.path, sid)}" title="打开这一边的 scenario 页面">Open ↗</a></div>
+    <div class="cmp-tr-body" tabindex="0" aria-label="${esc(`Run ${side.toUpperCase()} transcript`)}"><div class="muted" style="padding:12px 4px">Loading…</div></div>
+  </div>`;
+}
+
+async function openCmpTranscripts(sid, scroll = true) {
+  const d = CUR_CMP, box = document.getElementById('cmpTr');
+  if (!d || !box) return;
+  const seq = routeSeq;
+  const row = d.scenarios.find(r => r.id === sid);
+  const order = cmpTrOrder(), idx = order.indexOf(sid);
+  const prev = idx > 0 ? order[idx - 1] : null, next = idx >= 0 && idx < order.length - 1 ? order[idx + 1] : null;
+  cmpTrState.sid = sid;
+  history.replaceState(null, '', cmpHash(d.a.path, d.b.path, sid));
+  document.querySelectorAll('#cmpRows tr[data-sid]').forEach(tr => tr.classList.toggle('sel', tr.dataset.sid === sid));
+
+  box.hidden = false;
+  box.innerHTML = `
+    <div class="cmp-tr-head">
+      <h3>Transcripts · <span class="mono">${esc(sid)}</span></h3>
+      <span class="cmp-tr-nav">
+        <button class="navbtn" type="button" data-go="${esc(prev ?? '')}"${prev ? '' : ' disabled'} title="上一个 scenario（←）">‹ Prev</button>
+        <button class="navbtn" type="button" data-go="${esc(next ?? '')}"${next ? '' : ' disabled'} title="下一个 scenario（→）">Next ›</button>
+      </span>
+      ${idx >= 0 ? `<span class="muted" style="font-size:12px">${idx + 1} / ${order.length}</span>` : ''}
+      <label class="hop-toggle" title="按比例同步两栏的滚动位置"><input type="checkbox" id="cmpTrSync"${cmpTrState.sync ? ' checked' : ''}> 同步滚动</label>
+      <label class="hop-toggle" id="cmpTrHopsL" hidden title="records.json 里 Agent 内部各部分之间的转交与回复"><input type="checkbox" id="cmpTrHops"${cmpTrState.hops ? ' checked' : ''}> 内部流转</label>
+      <label class="hop-toggle" id="cmpTrLlmL" hidden title="本地 LLM 代理记录的每次模型调用"><input type="checkbox" id="cmpTrLlm"${cmpTrState.llm ? ' checked' : ''}> LLM 调用</label>
+      <button class="icon-btn cmp-tr-close" type="button" id="cmpTrClose" title="关闭" aria-label="Close transcripts">${ICONS.x}</button>
+    </div>
+    <div class="cmp-tr-cols">${cmpTrColHTML('a', d.a, row?.a, sid)}${cmpTrColHTML('b', d.b, row?.b, sid)}</div>`;
+  box.querySelectorAll('[data-go]').forEach(btn => btn.addEventListener('click', () => btn.dataset.go && openCmpTranscripts(btn.dataset.go, false)));
+  document.getElementById('cmpTrClose').addEventListener('click', closeCmpTranscripts);
+  const flag = (id, key, cls) => document.getElementById(id).addEventListener('change', e => {
+    cmpTrState[key] = e.target.checked;
+    if (cls) box.classList.toggle(cls, e.target.checked);
+  });
+  flag('cmpTrSync', 'sync');
+  flag('cmpTrHops', 'hops', 'show-hops');
+  flag('cmpTrLlm', 'llm', 'show-llm');
+  const bodies = [...box.querySelectorAll('.cmp-tr-body')];
+  let syncing = null;  // the column whose scroll is being mirrored, so the mirror's own scroll event is ignored
+  bodies.forEach((el, i) => el.addEventListener('scroll', () => {
+    if (!cmpTrState.sync || syncing === bodies[1 - i]) { syncing = null; return; }
+    const other = bodies[1 - i], room = el.scrollHeight - el.clientHeight;
+    syncing = el;
+    other.scrollTop = room > 0 ? el.scrollTop / room * (other.scrollHeight - other.clientHeight) : 0;
+  }, { passive: true }));
+  scenKeyNav = e => {
+    if (e.target.closest('input, select, textarea, audio, .run-combo') || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'ArrowLeft' && prev) openCmpTranscripts(prev, false);
+    else if (e.key === 'ArrowRight' && next) openCmpTranscripts(next, false);
+    else if (e.key === 'Escape') closeCmpTranscripts();
+  };
+  if (scroll) box.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+
+  await Promise.all(['a', 'b'].map(async side => {
+    const col = box.querySelector(`.cmp-tr-col[data-side="${side}"]`);
+    let sd;
+    try {
+      sd = await cmpTrFetch(`${d[side].path}/${sid}`);
+    } catch (e) {
+      if (seq === routeSeq && cmpTrState.sid === sid) col.querySelector('.cmp-tr-body').innerHTML = `<p class="muted"><b>Error:</b> ${esc(e.message)}</p>`;
+      return;
+    }
+    if (seq !== routeSeq || cmpTrState.sid !== sid) return;  // left the page or opened another scenario meanwhile
+    const turns = sd.transcript ? sd.transcript.filter(x => x.kind === 'turn').length : sd.conversation?.length || 0;
+    const tools = sd.transcript ? sd.transcript.filter(x => x.kind === 'tool').length : sd.tool_log?.length || 0;
+    col.querySelector('.cmp-tr-count').textContent = `${turns} ${sd.transcript ? 'messages' : 'turns'} · ${tools} tool calls`;
+    col.querySelector('.cmp-tr-body').innerHTML = renderTimeline(sd, null);
+    if (sd.transcript?.some(x => x.kind === 'note')) document.getElementById('cmpTrHopsL').hidden = false;
+    if (sd.llm_calls?.length) document.getElementById('cmpTrLlmL').hidden = false;
+  }));
 }
 
 /* ---------- transcript with tool calls merged chronologically ---------- */
