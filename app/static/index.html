@@ -842,6 +842,12 @@
   .cmp-tp { position: static; border-bottom: 1px solid var(--border-soft); }
   .cmp-tp .tp-body { max-height: 45vh; padding: 4px 14px 14px; }
   .cmp-tp .tp-toggle { padding: 8px 12px; }
+  /* a criterion, tile or group whose verdict differs from the other side's */
+  .cmp-tp .tp-item.cmp-diff { background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px; padding-inline: 6px; }
+  .cmp-tp .tp-tile.cmp-diff { outline: 2px solid var(--warn); outline-offset: 1px; }
+  .cmp-tp .tp-ghead.cmp-diff { background: color-mix(in srgb, var(--warn) 13%, transparent); border-radius: 4px; padding: 1px 4px; }
+  .cmp-tp .tp-tag.cmp-dtag { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+  .cmp-tp .tp-row > .tp-tag.cmp-dtag ~ .tp-tag, .cmp-tp .tp-row > .tp-tag ~ .tp-tag.cmp-dtag { margin-left: 0; }
   .cmp-sid { padding: 0; border: 0; background: none; color: var(--link); font: inherit; cursor: pointer; text-align: left; }
   .cmp-sid:hover { text-decoration: underline; }
   #cmpRows tr.sel td { background: color-mix(in srgb, var(--link) 9%, transparent); }
@@ -3312,6 +3318,60 @@ async function renderCompare(params) {
   if (s && d.scenarios.some(r => r.id === s)) openCmpTranscripts(s, false);
 }
 
+/* The two panels' criteria paired up: an item is its group (data-key, else position) plus the text of its
+   row without marks, tags, call buttons and translations (an nth repeat of the same text counted apart).
+   A pair whose marks differ, or an item the other side lacks, is highlighted and tagged with the other
+   side's mark; so are summary tiles (by position) and group heads whose text (counts) differ. */
+const cmpRowOf = li => li.querySelector(':scope > .tp-row, :scope > details > summary.tp-row');
+function cmpPanelItems(panel) {
+  const items = new Map();
+  panel.querySelectorAll('.tp-group').forEach((gr, gi) => {
+    const gk = gr.dataset.key || `#${gi}`, seen = {};
+    gr.querySelectorAll(':scope > .tp-list > .tp-item').forEach(li => {
+      const row = cmpRowOf(li);
+      if (!row) return;
+      const clone = row.cloneNode(true);
+      clone.querySelectorAll('.tp-mark, .tp-call, .tp-tag, .zh').forEach(x => x.remove());
+      const text = clone.textContent.replace(/\s+/g, ' ').trim();
+      seen[text] = (seen[text] || 0) + 1;
+      const mark = row.querySelector(':scope > .tp-mark');
+      items.set(`${gk}|${text}|${seen[text]}`, { li, row, st: !mark ? null : ['ok', 'bad', 'unk'].find(c => mark.classList.contains(c)) || null });
+    });
+  });
+  return items;
+}
+
+function cmpMarkPanelDiffs(panels) {
+  const [ia, ib] = panels.map(cmpPanelItems);
+  let n = 0;
+  const flag = (it, other, otherSide) => {
+    it.li.classList.add('cmp-diff');
+    const what = !other ? `${otherSide} 没有这一项` : `${otherSide}: ${other.st === 'ok' ? '通过' : other.st === 'bad' ? '未通过' : '未判定'}`;
+    it.row.insertAdjacentHTML('beforeend', `<span class="tp-tag cmp-dtag" title="${esc(what)}">${otherSide} ${other ? TP_MARKS[other.st] || '·' : '—'}</span>`);
+  };
+  for (const [k, a] of ia) {
+    const b = ib.get(k);
+    if (b && a.st === b.st) continue;
+    n++;
+    flag(a, b, 'B');
+    if (b) flag(b, a, 'A');
+  }
+  for (const [k, b] of ib) if (!ia.has(k)) { n++; flag(b, null, 'A'); }
+  const tileSt = t => t.classList.contains('ok') ? 'ok' : t.classList.contains('bad') ? 'bad' : '';
+  const [ta, tb] = panels.map(p => [...p.querySelectorAll('.tp-sum .tp-tile')]);
+  ta.forEach((t, i) => {
+    if (tb[i] && (tileSt(t) !== tileSt(tb[i]) || t.querySelector('.d')?.textContent !== tb[i].querySelector('.d')?.textContent))
+      [t, tb[i]].forEach(x => x.classList.add('cmp-diff'));
+  });
+  const heads = p => new Map([...p.querySelectorAll('.tp-group')].map((gr, gi) => [gr.dataset.key || `#${gi}`, gr.querySelector(':scope > .tp-ghead')]));
+  const [ha, hb] = panels.map(heads);
+  for (const [k, h] of ha) {
+    const o = hb.get(k);
+    if (h && o && h.textContent.replace(/\s+/g, ' ') !== o.textContent.replace(/\s+/g, ' ')) [h, o].forEach(x => x.classList.add('cmp-diff'));
+  }
+  return n;
+}
+
 /* ---------- one scenario's transcripts from both runs, side by side ----------
    Each side is that run's own /api/scenario, drawn by renderTimeline without audio alignment, so
    both columns count time from their first event. The open scenario rides in the hash (&s=) via
@@ -3375,6 +3435,7 @@ async function openCmpTranscripts(sid, scroll = true) {
         <button class="navbtn" type="button" data-go="${esc(next ?? '')}"${next ? '' : ' disabled'} title="下一个 scenario（→）">Next ›</button>
       </span>
       ${idx >= 0 ? `<span class="muted" style="font-size:12px">${idx + 1} / ${order.length}</span>` : ''}
+      <span id="cmpTrDiffN"></span>
       <label class="hop-toggle" title="按比例同步两栏的滚动位置"><input type="checkbox" id="cmpTrSync"${cmpTrState.sync ? ' checked' : ''}> 同步滚动</label>
       <label class="hop-toggle" id="cmpTrHopsL" hidden title="records.json 里 Agent 内部各部分之间的转交与回复"><input type="checkbox" id="cmpTrHops"${cmpTrState.hops ? ' checked' : ''}> 内部流转</label>
       <label class="hop-toggle" id="cmpTrLlmL" hidden title="本地 LLM 代理记录的每次模型调用"><input type="checkbox" id="cmpTrLlm"${cmpTrState.llm ? ' checked' : ''}> LLM 调用</label>
@@ -3440,6 +3501,12 @@ async function openCmpTranscripts(sid, scroll = true) {
   if (seq !== routeSeq || cmpTrState.sid !== sid) return;
   // the two panels open and fold together, so the criteria stay side by side
   const panels = [...box.querySelectorAll('.cmp-tp')];
+  if (panels.length === 2) {
+    const n = cmpMarkPanelDiffs(panels);
+    document.getElementById('cmpTrDiffN').innerHTML = n
+      ? `<span class="badge warn" title="两边 Task &amp; grading 里结论不同的评分项（高亮）">${n} 项评分不同</span>`
+      : '<span class="muted" style="font-size:12px">评分项结论一致</span>';
+  }
   panels.forEach(p => p.querySelector('.tp-toggle')?.addEventListener('click', () => {
     cmpTrState.panelOpen = p.classList.contains('collapsed');
     panels.forEach(q => {
