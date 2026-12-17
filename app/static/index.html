@@ -5899,12 +5899,13 @@ const AGENT_PRESETS = [  // Gemini Live, then the Talkdesk presets (QA, STG, Loc
   name: my-gemini-live
   module: voice_agent.gemini_live.GeminiLiveAgent
   params:
-    model: gemini-3.1-flash-live-preview
+    model: gemini-3.8-live            # Vertex AI: gemini-3.8-live | gemini-live-2.5-flash-native-audio
+    vertex_project: aiplatform-20260114
+    vertex_location: us-central1
     voice: Zephyr
     language: en-US
     greeting_text: Hello
     temperature: 1
-    thinking_level: high             # minimal | low | medium | high
     tool_behavior: blocking
     append_tool_grounding_hints: false
 ` },
