@@ -4981,6 +4981,46 @@ def _child_env() -> dict[str, str]:
     return env
 
 
+_OPENAI_URL_VARS = ("OPENAI_BASE_URL", "OPENAI_API_BASE")  # the order OpenAIRealtimeAgent reads them in
+
+
+def _realtime_base_url(agent: dict[str, Any] | None, root: Path) -> str | None:
+    """The endpoint an OpenAI Realtime agent without params.base_url has to be pinned to, or None.
+    It takes its websocket endpoint from OPENAI_BASE_URL, and a VIEWER_TEST_ENV_OPENAI_BASE_URL meant
+    for the user simulator (the plain-HTTP LLM proxy on 8398) would win over the checkout's .env:
+    the agent then opens wss:// to that HTTP port and every trial dies with SSL WRONG_VERSION_NUMBER.
+    Pinned to what the agent would have read without the override (the checkout's .env, else OpenAI)."""
+    if not str((agent or {}).get("module") or "").startswith("voice_agent.openai_realtime."):
+        return None
+    if ((agent or {}).get("params") or {}).get("base_url"):
+        return None
+    child = _child_env()
+    if not any(n in child and n not in _BASE_ENV for n in _OPENAI_URL_VARS):
+        return None  # no viewer override: the agent reads the endpoint the checkout configures
+    dotenv = _td_env_values(root)
+    return next((v for n in _OPENAI_URL_VARS if (v := dotenv.get(n))), None) or "https://api.openai.com/v1"
+
+
+def _pin_agent_param(text: str, key: str, value: str, note: str) -> str:
+    """Agent YAML text with params.<key> set, comments kept: a line under the agent's `params:`."""
+    lines = text.rstrip().splitlines()
+    for i, ln in enumerate(lines):
+        m = re.match(r"^(\s*)params:\s*(#.*)?$", ln)
+        if not m:
+            continue
+        child = next((len(c) - len(c.lstrip()) for c in lines[i + 1:] if c.strip() and not c.lstrip().startswith("#")), 0)
+        indent = " " * (child if child > len(m.group(1)) else len(m.group(1)) + 2)
+        lines.insert(i + 1, f"{indent}{key}: {json.dumps(value)}   # {note}")
+        return "\n".join(lines) + "\n"
+    doc = yaml.safe_load(text)  # no block `params:` line (none, or a flow mapping): rewrite, comments lost
+    agent = doc["agent"] if isinstance(doc.get("agent"), dict) else doc
+    agent["params"] = {**(agent.get("params") or {}), key: value}
+    return _dump_yaml(doc)
+
+
+_REALTIME_PIN_NOTE = "pinned by the viewer: its OPENAI_BASE_URL for tests is the simulator's proxy"
+
+
 def _new_job(**fields: Any) -> dict[str, Any]:
     return {
         "id": uuid.uuid4().hex[:12], "created": _now_iso(), "started": time.time(), "finished": None,
@@ -5418,7 +5458,10 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
         d = _job_dir(job["id"])
         d.mkdir(parents=True, exist_ok=True)
         config_path = d / "agent.yaml"
-        config_path.write_text(t["config_text"].rstrip() + "\n")
+        config_text = t["config_text"].rstrip() + "\n"
+        if url := _realtime_base_url(agent, root):
+            config_text = _pin_agent_param(config_text, "base_url", url, _REALTIME_PIN_NOTE)
+        config_path.write_text(config_text)
         cmd = [
             *t["launcher"], "run", "--config", str(config_path),
             "--domain", t["domain"], "--split", t["split"], "--source", t["source"],
@@ -5582,6 +5625,16 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
             raise HTTPException(status_code=409, detail="a test is already running or queued in this run directory")
         if not (root / "pyproject.toml").is_file():
             raise HTTPException(status_code=404, detail="the checkout this test ran in is gone")
+        # --resume takes the agent from run_config.json only: an OpenAI Realtime run recorded without
+        # base_url gets the pinned endpoint there, or its reruns hit the simulator's proxy again
+        if url := _realtime_base_url(agent, root):
+            agent["params"] = {**(agent.get("params") or {}), "base_url": url}
+            rc_path = Path(run_dir) / "run_config.json"
+            tmp = rc_path.with_name(rc_path.name + ".tmp")
+            tmp.write_text(json.dumps(rc, indent=2))
+            tmp.replace(rc_path)
+            if config_text:
+                config_text = _pin_agent_param(config_text, "base_url", url, _REALTIME_PIN_NOTE)
         # a resumed run keeps the user simulator its first scenarios ran with
         launcher = _launcher(root, user_simulator)
         if launcher is None:
