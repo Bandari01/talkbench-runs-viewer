@@ -13,6 +13,13 @@
   document.documentElement.dataset.theme =
     _t === 'light' || _t === 'dark' ? _t
     : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  // UI language for the page's own Chinese text: 'zh' (default) or 'en' for demos, switched by the faint
+  // 中/EN button in the topbar. English mode also hides the Chinese translation buttons. L(zh, en) picks one.
+  let _l = null;
+  try { _l = localStorage.getItem('viewer_lang'); } catch (e) {}
+  const LANG = _l === 'en' ? 'en' : 'zh';
+  const L = (zh, en) => LANG === 'en' ? en : zh;
+  if (LANG === 'en') document.documentElement.classList.add('lang-en');
 </script>
 <style>
   /* Tokens follow shadcn/ui (new-york, neutral) + Vercel Geist accents — hexes are the
@@ -155,6 +162,10 @@
     transition: background-color var(--dur-1), color var(--dur-1), scale var(--dur-1) var(--ease-out);
   }
   .icon-btn:hover { background: var(--surface-2); color: var(--fg); }
+  /* the language switch stays almost invisible until hovered or focused */
+  .lang-btn { background: none; border: 0; padding: 4px 2px; font: inherit; font-size: 11px; color: var(--muted); opacity: .18; cursor: pointer; transition: opacity .15s; }
+  .lang-btn:hover, .lang-btn:focus-visible { opacity: 1; }
+  .lang-en :is(#trBtn, #trStatus, .tp-trtools, .zh) { display: none !important; }
   .menu-btn { display: none; }
   .search-wrap { position: relative; display: flex; align-items: center; }
   .search-wrap > svg { position: absolute; left: 9px; color: var(--faint); pointer-events: none; }
@@ -1343,6 +1354,7 @@
         <kbd>/</kbd>
       </div>
       <button class="btn" id="syncBtn" hidden type="button" aria-label="Sync sources" title="Copy new runs from the ai-ds-research checkouts into the archive, then delete the checkout copies of finished runs (runs that can still be resumed stay)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg><span class="btn-label">Sync sources</span></button>
+      <button class="lang-btn" id="langBtn" type="button" aria-label="Switch language"></button>
       <button class="icon-btn" id="themeBtn" aria-label="Theme" type="button"></button>
     </div>
   </header>
@@ -2378,7 +2390,7 @@ async function renderRun(path) {
   </div>
   ${res ? '' : '<div id="liveCard"></div>'}
   ${runScorecardHTML(d.scorecard)}
-  ${aiCardsHTML('AI Run 报告', '一键让 AI 生成整个 run 的详细报告：总体结果、按根因分组的失败原因分布（含图）、高频问题详解（引用具体场景）和改进建议。', 'run')}
+  ${aiCardsHTML(L('AI Run 报告', 'AI run report'), L('一键让 AI 生成整个 run 的详细报告：总体结果、按根因分组的失败原因分布（含图）、高频问题详解（引用具体场景）和改进建议。', 'One click for a detailed AI report on the whole run: overall results, failures grouped by root cause (with a chart), the most common problems with example scenarios, and suggested improvements.'), 'run')}
   <div id="lossCard"></div>
   <div class="card table-card" id="scenCard">
     <div class="card-head"><h3>Scenarios (${d.scenarios.length})</h3><span class="scen-filter" id="scenFilter" aria-live="polite"></span><div class="seg" id="scenResult" role="group" aria-label="Show scenarios"></div></div>
@@ -2407,7 +2419,7 @@ async function renderRun(path) {
   fillLosses(path, seq);
   addResumeLink(path, seq);
   refreshUploads();
-  initReport(path, '/api/run_report', '生成中…（大 run 可能需要 1–3 分钟）');
+  initReport(path, '/api/run_report', L('生成中…（大 run 可能需要 1–3 分钟）', 'Generating… (a large run can take 1–3 minutes)'));
   initChat(path);
   document.getElementById('deleteRunBtn').addEventListener('click', async e => {
     const button = e.currentTarget;
@@ -2464,8 +2476,8 @@ const fmtTok = n => n == null ? '?' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : 
 // A call that a router behind the proxy sent on to another model (the viewer's VIEWER_ROUTER_RECORDS): c.routed is
 // what that model actually returned, which the platform may never have seen (it had hung up), so it leads.
 const ROUTED_HOW = {
-  joined: ['重试 · 等待同一请求', '平台超时后重发了一模一样的请求；router 没有再发给模型，而是等第一次的结果'],
-  reused: ['重试 · 复用结果', '平台重发了一模一样的请求；router 直接用了刚返回的结果，没有再发给模型'],
+  joined: [L('重试 · 等待同一请求', 'Retry · joined the same request'), L('平台超时后重发了一模一样的请求；router 没有再发给模型，而是等第一次的结果', 'The platform timed out and re-sent the identical request; the router did not send it to the model again but waited for the first result')],
+  reused: [L('重试 · 复用结果', 'Retry · reused result'), L('平台重发了一模一样的请求；router 直接用了刚返回的结果，没有再发给模型', 'The platform re-sent the identical request; the router reused the result it had just received instead of calling the model again')],
 };
 
 // The model the platform asked for, where it went (a model's own endpoint, through the proxy's /via/ route) and,
@@ -2475,12 +2487,12 @@ function llmModelHTML(c) {
   if (!r) {
     const asked = c.deployment || '?', got = c.resp_model;
     const swapped = got && c.deployment && !c.upstream && !got.toLowerCase().startsWith(c.deployment.toLowerCase());
-    return `<span class="mono"${swapped ? ` title="平台请求的是 ${esc(asked)}，实际回答的模型是 ${esc(got)}"` : ''}>${esc(swapped ? got : asked)}</span>`
-      + (swapped ? ` <span class="muted mono" title="平台请求的模型">(asked ${esc(asked)})</span>` : '')
-      + (c.upstream ? ` <span class="muted mono" title="模型自己的 endpoint（经 LLM proxy 转发）">@ ${esc(c.upstream)}</span>` : '');
+    return `<span class="mono"${swapped ? ` title="${L(`平台请求的是 ${esc(asked)}，实际回答的模型是 ${esc(got)}`, `The platform asked for ${esc(asked)}; the model that answered is ${esc(got)}`)}"` : ''}>${esc(swapped ? got : asked)}</span>`
+      + (swapped ? ` <span class="muted mono" title="${L('平台请求的模型', 'The model the platform asked for')}">(asked ${esc(asked)})</span>` : '')
+      + (c.upstream ? ` <span class="muted mono" title="${L('模型自己的 endpoint（经 LLM proxy 转发）', "The model's own endpoint (forwarded by the LLM proxy)")}">@ ${esc(c.upstream)}</span>` : '');
   }
-  return `<span class="mono" title="平台请求的是 ${esc(c.deployment || '?')}，router 转给了 ${esc(r.model || '?')}${r.endpoint ? ' @ ' + esc(r.endpoint) : ''}">${esc(r.model || '?')}</span>`
-    + (r.endpoint ? ` <span class="muted mono" title="router 发往的 endpoint">@ ${esc(r.endpoint)}</span>` : '');
+  return `<span class="mono" title="${L(`平台请求的是 ${esc(c.deployment || '?')}，router 转给了 ${esc(r.model || '?')}`, `The platform asked for ${esc(c.deployment || '?')}; the router sent it to ${esc(r.model || '?')}`)}${r.endpoint ? ' @ ' + esc(r.endpoint) : ''}">${esc(r.model || '?')}</span>`
+    + (r.endpoint ? ` <span class="muted mono" title="${L('router 发往的 endpoint', 'The endpoint the router sent it to')}">@ ${esc(r.endpoint)}</span>` : '');
 }
 
 // Plain-text forms of the Model and Output cells, for the tooltip when the table cuts them.
@@ -2497,12 +2509,12 @@ function llmOutputText(c) {
 
 function routedOutputHTML(c) {
   const r = c.routed, parts = [];
-  if (c.error) parts.push(`<span class="badge warn" title="${esc(c.error)}">平台已断开，没收到这个结果</span>`);
+  if (c.error) parts.push(`<span class="badge warn" title="${esc(c.error)}">${L('平台已断开，没收到这个结果', 'Platform hung up; it never got this result')}</span>`);
   if (r.error) parts.push(`<span class="badge fail">error</span> ${esc(r.error)}`);
   if (r.tool_calls?.length) parts.push(`→ ${r.tool_calls.map(n => `<span class="mono">${esc(n)}</span>`).join(', ')}`);
   else if (!r.error) parts.push(r.tool_choice === 'required' || (r.tool_choice && typeof r.tool_choice === 'object')
-    ? '<span class="badge fail" title="tool_choice 要求必须调用工具">无工具调用</span>' : '<span class="muted">no tool call</span>');
-  if (r.finish_reason === 'length') parts.push(`<span class="badge fail">写满 ${esc(r.completion_tokens ?? r.max_tokens ?? '?')} token</span>`);
+    ? `<span class="badge fail" title="${L('tool_choice 要求必须调用工具', 'tool_choice required a tool call')}">${L('无工具调用', 'No tool call')}</span>` : '<span class="muted">no tool call</span>');
+  if (r.finish_reason === 'length') parts.push(`<span class="badge fail">${L('写满', 'Hit')} ${esc(r.completion_tokens ?? r.max_tokens ?? '?')} ${L('token', 'token limit')}</span>`);
   else if (r.finish_reason && !r.tool_calls?.length) parts.push(`<span class="muted">${esc(r.finish_reason)}</span>`);
   if (r.content) parts.push(`“${esc(r.content.length >= 300 ? r.content + '…' : r.content)}”`);
   return parts.join(' ');
@@ -2528,8 +2540,8 @@ function llmCallHTML(c, tsHTML) {
     <div class="llm-call" id="llm-${esc(c.id)}" data-llm-id="${esc(c.id)}" data-llm-day="${esc(c.day)}"${c.path ? ` data-llm-path="${esc(c.path)}"` : ''}>
       <div>${tsHTML}<span class="llm-tag">LLM</span>${c.title ? `<b>${esc(c.title)}</b> · ` : ''}${llmModelHTML(c)}
         ${how ? `<span class="badge warn" title="${esc(how[1])}">${esc(how[0])}</span>` : ''}
-        · <span class="llm-lat${c.latency_ms > 5000 ? ' slow' : ''}" title="平台发出请求 → 收到最后一个字节（平台断开时为它等了多久）">${fmtMs(c.latency_ms)}</span>
-        ${r?.seconds != null && r.how === 'sent' ? `<span class="muted" title="router 发给模型 → 模型返回">(SLM ${fmtMs(r.seconds * 1000)})</span>` : ''}
+        · <span class="llm-lat${c.latency_ms > 5000 ? ' slow' : ''}" title="${L('平台发出请求 → 收到最后一个字节（平台断开时为它等了多久）', 'Platform sent the request → received the last byte (if it hung up: how long it waited)')}">${fmtMs(c.latency_ms)}</span>
+        ${r?.seconds != null && r.how === 'sent' ? `<span class="muted" title="${L('router 发给模型 → 模型返回', 'Router sent to the model → model returned')}">(SLM ${fmtMs(r.seconds * 1000)})</span>` : ''}
         <span class="muted" title="request sent → first byte">(TTFB ${fmtMs(c.ttfb_ms)})</span>
         ${tokens ? `· <span class="muted">${tokens}</span>` : ''}
         ${c.conn_reused === false ? `<span class="badge warn" title="no pooled connection to Azure was open: this call paid for a new TCP + TLS handshake">new connection${c.connect_ms != null ? ' ' + fmtMs(c.connect_ms) : ''}</span>` : ''}
@@ -2575,10 +2587,10 @@ function llmRoutedHTML(rt) {
     ...(msg.tool_calls || []).map(tc => llmToolCallPre(tc.function?.name, tc.function?.arguments))].filter(Boolean).join('');
   const how = ROUTED_HOW[rt.how];
   return `
-    <div class="muted">router 记录 <span class="mono">${esc(rt.file)}</span> · HTTP ${esc(rt.status ?? '?')} · 模型用时 ${rt.seconds != null ? fmtMs(rt.seconds * 1000) : '—'}${how ? ` · ${esc(how[0])}：${esc(how[1])}` : ''}</div>
-    <div class="llm-resp"><h4>SLM 原始响应${choice.finish_reason ? ` <span class="muted">(${esc(choice.finish_reason)})</span>` : ''}</h4>
-      ${err ? `<div class="err">${esc(err)}</div>` : ''}${out || `<p class="muted">No output${msg.content === '' ? '（content 为空字符串，也没有 tool_calls）' : ''}</p>`}</div>
-    <details class="llm-fold"><summary>SLM 实际收到的 prompt <span class="muted">（router 改写后，${(req.messages || []).length} messages）</span></summary>
+    <div class="muted">${L('router 记录', 'Router record')} <span class="mono">${esc(rt.file)}</span> · HTTP ${esc(rt.status ?? '?')} · ${L('模型用时', 'model time')} ${rt.seconds != null ? fmtMs(rt.seconds * 1000) : '—'}${how ? ` · ${esc(how[0])}${L('：', ': ')}${esc(how[1])}` : ''}</div>
+    <div class="llm-resp"><h4>${L('SLM 原始响应', 'SLM raw response')}${choice.finish_reason ? ` <span class="muted">(${esc(choice.finish_reason)})</span>` : ''}</h4>
+      ${err ? `<div class="err">${esc(err)}</div>` : ''}${out || `<p class="muted">No output${msg.content === '' ? L('（content 为空字符串，也没有 tool_calls）', ' (content is an empty string, and there are no tool_calls)') : ''}</p>`}</div>
+    <details class="llm-fold"><summary>${L('SLM 实际收到的 prompt', 'Prompt the SLM actually received')} <span class="muted">${L(`（router 改写后，${(req.messages || []).length} messages）`, `(after the router rewrote it, ${(req.messages || []).length} messages)`)}</span></summary>
       ${llmPromptHTML(req, 'request parameters sent to the SLM')}</details>
     ${resp?.usage ? jsonPreview('usage', resp.usage) : ''}${resp && typeof resp === 'object' ? jsonPreview('raw response', resp) : ''}`;
 }
@@ -2596,8 +2608,8 @@ function llmRecordHTML(r) {
   const usage = resp.usage ? jsonPreview('usage', resp.usage) : '';
   const promptFold = `<details class="llm-fold"><summary>${esc(llmPromptSummary(req))}</summary>${llmPromptHTML(req)}</details>`;
   if (r.routed) return `${head}${llmRoutedHTML(r.routed)}
-    <details class="llm-fold"><summary>平台发出的原始请求（router 改写前，${(req.messages || []).length} messages）和平台收到的响应</summary>
-      ${respHTML('平台收到的响应')}${usage}${promptFold}</details>`;
+    <details class="llm-fold"><summary>${L(`平台发出的原始请求（router 改写前，${(req.messages || []).length} messages）和平台收到的响应`, `Original request from the platform (before the router rewrote it, ${(req.messages || []).length} messages) and the response it received`)}</summary>
+      ${respHTML(L('平台收到的响应', 'Response the platform received'))}${usage}${promptFold}</details>`;
   return `${head}${respHTML('Response')}${promptFold}${usage}`;
 }
 
@@ -3195,10 +3207,13 @@ function cmpSummaryHTML(d) {
       ${outcomes.filter(([, , n]) => n).map(([key, , n]) => `<span class="sw-${key}" style="flex-grow:${n}"></span>`).join('')}
     </div>
     ${orphans ? `<p class="muted" style="font-size:12.5px">Scenarios outside the overlap are excluded: ${orphans}.</p>` : ''}
-    ${crossModal ? `<div class="cmp-note"><b>跨模态提示：</b>text run 没有 responsiveness / voice consistency
+    ${crossModal ? `<div class="cmp-note">${L(`<b>跨模态提示：</b>text run 没有 responsiveness / voice consistency
       （记为 0 / null，且不计入它的 experience），voice run 则会被这两项拉低 —— 所以
       <b>Experience 和 Eval final 不能跨模态直接比较</b>。要比 text vs voice，看 Passed / Goal score /
-      Resolution / Tool recall 这几行。</div>` : ''}
+      Resolution / Tool recall 这几行。`, `<b>Cross-modality note:</b> a text run has no responsiveness / voice consistency
+      (recorded as 0 / null and left out of its experience), while a voice run is pulled down by both, so
+      <b>Experience and Eval final cannot be compared across modalities</b>. To compare text vs voice, use the Passed / Goal score /
+      Resolution / Tool recall rows.`)}</div>` : ''}
   </div>
   <div class="card table-card">
     <div class="card-head"><h3>Aggregates over the ${shared} shared scenarios</h3></div>
@@ -3226,7 +3241,7 @@ function updateCmpRows() {
   const link = (path, id, inner) => `<a href="${scenHref(path, id)}">${inner}</a>`;
   document.getElementById('cmpRows').innerHTML = sortRows(rows, cmpSorters, cmpState.sort, cmpState.dir).map(r => `
     <tr data-sid="${esc(r.id)}"${r.id === cmpTrState.sid ? ' class="sel"' : ''}>
-      <td class="mono"><button class="cmp-sid" type="button" data-sid="${esc(r.id)}" title="两次 run 的 transcript 并排对比">${esc(r.id)}</button></td>
+      <td class="mono"><button class="cmp-sid" type="button" data-sid="${esc(r.id)}" title="${L('两次 run 的 transcript 并排对比', 'Side-by-side transcripts from both runs')}">${esc(r.id)}</button></td>
       <td>${link(a.path, r.id, passBadge(r.a.passed))}</td>
       <td>${fmtScore(r.a.goal_score)}</td><td>${esc(r.a.end_reason ?? '—')}</td>
       <td>${r.a.turn_count ?? '—'}</td><td>${fmtDur(r.a.duration_ms)}</td>
@@ -3346,7 +3361,7 @@ function cmpMarkPanelDiffs(panels) {
   let n = 0;
   const flag = (it, other, otherSide) => {
     it.li.classList.add('cmp-diff');
-    const what = !other ? `${otherSide} 没有这一项` : `${otherSide}: ${other.st === 'ok' ? '通过' : other.st === 'bad' ? '未通过' : '未判定'}`;
+    const what = !other ? L(`${otherSide} 没有这一项`, `${otherSide} has no such item`) : `${otherSide}: ${other.st === 'ok' ? L('通过', 'passed') : other.st === 'bad' ? L('未通过', 'failed') : L('未判定', 'not judged')}`;
     it.row.insertAdjacentHTML('beforeend', `<span class="tp-tag cmp-dtag" title="${esc(what)}">${otherSide} ${other ? TP_MARKS[other.st] || '·' : '—'}</span>`);
   };
   for (const [k, a] of ia) {
@@ -3410,7 +3425,7 @@ function cmpTrColHTML(side, sideInfo, cell, sid) {
       ${passBadge(cell?.passed)}
       <span class="muted">goal ${fmtScore(cell?.goal_score)} · ${esc(cell?.end_reason ?? '—')} · ${fmtDur(cell?.duration_ms)}</span>
       <span class="muted cmp-tr-count"></span>
-      <a href="${scenHref(sideInfo.path, sid)}" title="打开这一边的 scenario 页面">Open ↗</a></div>
+      <a href="${scenHref(sideInfo.path, sid)}" title="${L('打开这一边的 scenario 页面', 'Open this side\'s scenario page')}">Open ↗</a></div>
     <div class="cmp-tr-body" tabindex="0" aria-label="${esc(`Run ${side.toUpperCase()} transcript`)}"><div class="muted" style="padding:12px 4px">Loading…</div></div>
   </div>`;
 }
@@ -3431,15 +3446,15 @@ async function openCmpTranscripts(sid, scroll = true) {
     <div class="cmp-tr-head">
       <h3>Transcripts · <span class="mono">${esc(sid)}</span></h3>
       <span class="cmp-tr-nav">
-        <button class="navbtn" type="button" data-go="${esc(prev ?? '')}"${prev ? '' : ' disabled'} title="上一个 scenario（←）">‹ Prev</button>
-        <button class="navbtn" type="button" data-go="${esc(next ?? '')}"${next ? '' : ' disabled'} title="下一个 scenario（→）">Next ›</button>
+        <button class="navbtn" type="button" data-go="${esc(prev ?? '')}"${prev ? '' : ' disabled'} title="${L('上一个 scenario（←）', 'Previous scenario (←)')}">‹ Prev</button>
+        <button class="navbtn" type="button" data-go="${esc(next ?? '')}"${next ? '' : ' disabled'} title="${L('下一个 scenario（→）', 'Next scenario (→)')}">Next ›</button>
       </span>
       ${idx >= 0 ? `<span class="muted" style="font-size:12px">${idx + 1} / ${order.length}</span>` : ''}
       <span id="cmpTrDiffN"></span>
-      <label class="hop-toggle" title="按比例同步两栏的滚动位置"><input type="checkbox" id="cmpTrSync"${cmpTrState.sync ? ' checked' : ''}> 同步滚动</label>
-      <label class="hop-toggle" id="cmpTrHopsL" hidden title="records.json 里 Agent 内部各部分之间的转交与回复"><input type="checkbox" id="cmpTrHops"${cmpTrState.hops ? ' checked' : ''}> 内部流转</label>
-      <label class="hop-toggle" id="cmpTrLlmL" hidden title="本地 LLM 代理记录的每次模型调用"><input type="checkbox" id="cmpTrLlm"${cmpTrState.llm ? ' checked' : ''}> LLM 调用</label>
-      <button class="icon-btn cmp-tr-close" type="button" id="cmpTrClose" title="关闭" aria-label="Close transcripts">${ICONS.x}</button>
+      <label class="hop-toggle" title="${L('按比例同步两栏的滚动位置', 'Keep both columns scrolled to the same relative position')}"><input type="checkbox" id="cmpTrSync"${cmpTrState.sync ? ' checked' : ''}> ${L('同步滚动', 'Sync scroll')}</label>
+      <label class="hop-toggle" id="cmpTrHopsL" hidden title="${L('records.json 里 Agent 内部各部分之间的转交与回复', 'Hand-offs and replies between the Agent\'s internal parts in records.json')}"><input type="checkbox" id="cmpTrHops"${cmpTrState.hops ? ' checked' : ''}> ${L('内部流转', 'Internal hops')}</label>
+      <label class="hop-toggle" id="cmpTrLlmL" hidden title="${L('本地 LLM 代理记录的每次模型调用', 'Every model call recorded by the local LLM proxy')}"><input type="checkbox" id="cmpTrLlm"${cmpTrState.llm ? ' checked' : ''}> ${L('LLM 调用', 'LLM calls')}</label>
+      <button class="icon-btn cmp-tr-close" type="button" id="cmpTrClose" title="${L('关闭', 'Close')}" aria-label="Close transcripts">${ICONS.x}</button>
     </div>
     <div class="cmp-tr-cols">${cmpTrColHTML('a', d.a, row?.a, sid)}${cmpTrColHTML('b', d.b, row?.b, sid)}</div>`;
   box.querySelectorAll('[data-go]').forEach(btn => btn.addEventListener('click', () => btn.dataset.go && openCmpTranscripts(btn.dataset.go, false)));
@@ -3504,8 +3519,8 @@ async function openCmpTranscripts(sid, scroll = true) {
   if (panels.length === 2) {
     const n = cmpMarkPanelDiffs(panels);
     document.getElementById('cmpTrDiffN').innerHTML = n
-      ? `<span class="badge warn" title="两边 Task &amp; grading 里结论不同的评分项（高亮）">${n} 项评分不同</span>`
-      : '<span class="muted" style="font-size:12px">评分项结论一致</span>';
+      ? `<span class="badge warn" title="${L('两边 Task &amp; grading 里结论不同的评分项（高亮）', 'Grading items whose verdict differs between the two Task &amp; grading panels (highlighted)')}">${L(`${n} 项评分不同`, `${n} grading item${n === 1 ? '' : 's'} differ`)}</span>`
+      : `<span class="muted" style="font-size:12px">${L('评分项结论一致', 'All grading verdicts match')}</span>`;
   }
   panels.forEach(p => p.querySelector('.tp-toggle')?.addEventListener('click', () => {
     cmpTrState.panelOpen = p.classList.contains('collapsed');
@@ -3628,7 +3643,7 @@ function initAudioSync() {
    It drives the Audio card's players (whichever track is picked), so the transcript's playing ring,
    its time buttons and the bar move together; dragging the bar seeks, and with 跟随 on the transcript
    scrolls to the turn being played. The rail shows where each side speaks (from the alignment spans). */
-const PB_TRACKS = { conversation: '通话', user: '用户', agent: 'Agent' };
+const PB_TRACKS = { conversation: L('通话', 'Call'), user: L('用户', 'User'), agent: 'Agent' };
 const PB_RATES = [0.75, 1, 1.25, 1.5, 2];
 const PB_RATE_KEY = 'viewer_pb_rate', PB_FOLLOW_KEY = 'viewer_pb_follow';
 let pbActive = null;  // the <audio> the bar (and a click on a transcript time) plays
@@ -3651,7 +3666,7 @@ function playBarHTML(names, align) {
         ${names.map(n => `<option value="${n}"${n === 'conversation' ? ' selected' : ''}>${PB_TRACKS[n] || n}</option>`).join('')}</select>` : ''}
       <select id="pbRate" aria-label="Playback speed" title="Playback speed">
         ${PB_RATES.map(r => `<option value="${r}"${r === rate ? ' selected' : ''}>${r}×</option>`).join('')}</select>
-      ${align ? `<label class="pb-follow" title="播放或拖动时，对话自动滚到正在播放的那一句"><input type="checkbox" id="pbFollow"${follow ? ' checked' : ''}> 跟随</label>` : ''}
+      ${align ? `<label class="pb-follow" title="${L('播放或拖动时，对话自动滚到正在播放的那一句', 'While playing or seeking, scroll the transcript to the line being played')}"><input type="checkbox" id="pbFollow"${follow ? ' checked' : ''}> ${L('跟随', 'Follow')}</label>` : ''}
     </div>
     <div class="pb-now" id="pbNow" aria-live="off"></div>
   </div>`;
@@ -3695,7 +3710,7 @@ function initPlayBar(align) {
     const now = $('pbNow');
     if (!el) { now.textContent = ''; return; }
     const text = el.querySelector('.bubble')?.firstChild?.textContent?.trim() || '';
-    now.innerHTML = `<b class="${el.closest('.user') ? 'user' : 'agent'}">${el.closest('.user') ? '用户' : 'Agent'}</b> ${esc(text)}`;
+    now.innerHTML = `<b class="${el.closest('.user') ? 'user' : 'agent'}">${el.closest('.user') ? L('用户', 'User') : 'Agent'}</b> ${esc(text)}`;
     if ($('pbFollow')?.checked) el.scrollIntoView({ block: 'center', behavior: dragging ? 'auto' : 'smooth' });
   };
   const setIcon = () => {
@@ -3777,29 +3792,29 @@ function initPlayBar(align) {
 
 /* ---------- records.json ↔ conversation.json ---------- */
 const TD_VIEW_KEY = 'viewer_transcript_view';  // 'diff' while this reader wants the comparison open
-const TD_WHO = { user: '用户', agent: 'Agent' };
+const TD_WHO = { user: L('用户', 'User'), agent: 'Agent' };
 // per speaker and row kind: [label, badge class, why the two files differ there]
 const TD_KINDS = {
   user: {
-    same: ['一致', 'pass', '两边文字相同（不计大小写和标点）'],
-    text: ['ASR 听错', 'na', 'Talkdesk 的 ASR 把模拟器的原话听成了别的字：拼读的字母、数字、邮箱最常见'],
-    split: ['被拆开', 'na', 'Talkdesk 按停顿把模拟器的一段话切成了几条消息，每条都可能单独触发一次回复'],
-    merge: ['被合并', 'na', 'Talkdesk 把模拟器分开说的几段话合成了一条消息'],
-    mixed: ['多对多', 'na', '几段原话和几条消息交错对应'],
-    conversation_only: ['records 缺失', 'warn', '模拟器说了，records.json 里却没有：平台为这句话开的 turn 没有发回 output_response（多半是 Agent 还没回答，用户又开口了），它引发的 tool call 也一起缺失'],
-    records_only: ['仅 records', 'warn', '找不到对应的模拟器原话'],
-    start: ['开场触发', 'na', '通话开始时平台自己注入的消息，不是用户说的'],
+    same: [L('一致', 'Same'), 'pass', L('两边文字相同（不计大小写和标点）', 'Same text on both sides (ignoring case and punctuation)')],
+    text: [L('ASR 听错', 'ASR misheard'), 'na', L('Talkdesk 的 ASR 把模拟器的原话听成了别的字：拼读的字母、数字、邮箱最常见', "Talkdesk's ASR heard the simulator's words as something else: most often spelled-out letters, numbers and emails")],
+    split: [L('被拆开', 'Split'), 'na', L('Talkdesk 按停顿把模拟器的一段话切成了几条消息，每条都可能单独触发一次回复', "Talkdesk cut one of the simulator's utterances into several messages at pauses; each can trigger its own reply")],
+    merge: [L('被合并', 'Merged'), 'na', L('Talkdesk 把模拟器分开说的几段话合成了一条消息', 'Talkdesk joined several separate simulator utterances into one message')],
+    mixed: [L('多对多', 'Many-to-many'), 'na', L('几段原话和几条消息交错对应', 'Several utterances and several messages map onto each other')],
+    conversation_only: [L('records 缺失', 'Missing in records'), 'warn', L('模拟器说了，records.json 里却没有：平台为这句话开的 turn 没有发回 output_response（多半是 Agent 还没回答，用户又开口了），它引发的 tool call 也一起缺失', 'The simulator said it, but records.json has nothing: the turn the platform opened for it never sent back an output_response (usually the user spoke again before the Agent answered), and the tool calls it caused are missing too')],
+    records_only: [L('仅 records', 'Records only'), 'warn', L('找不到对应的模拟器原话', 'No matching simulator utterance')],
+    start: [L('开场触发', 'Call start'), 'na', L('通话开始时平台自己注入的消息，不是用户说的', 'A message the platform injects when the call starts; the user did not say it')],
   },
   agent: {
-    same: ['一致', 'pass', '两边文字相同（不计大小写和标点）'],
-    text: ['ASR 转写不同', 'na', 'talk-bench 的 ASR 把回复原文转写得不一样：日期、数字、专有名词最常见'],
-    cut: ['没播完', 'warn', '回复只有一部分出现在录音里：被用户插话打断，或通话已结束'],
-    split: ['连播成一段', 'na', '连着播出的几条回复，被 talk-bench 的 ASR 听成了一段'],
-    merge: ['被 ASR 切开', 'na', '一条回复在停顿处被 talk-bench 的 ASR 切成了几段'],
-    mixed: ['多对多', 'na', '几条回复和几段转写交错对应，常见于连播加打断'],
-    records_only: ['没播出', 'warn', 'Talkdesk 生成了这条回复，但录音里没有：被打断、被下一条顶掉，或通话已结束'],
-    conversation_only: ['records 缺失', 'warn', '录音里 Agent 说了这段，records.json 里却没有对应消息'],
-    greeting: ['开场白未记录', 'na', '这次 run 的 records.json 不含开场白'],
+    same: [L('一致', 'Same'), 'pass', L('两边文字相同（不计大小写和标点）', 'Same text on both sides (ignoring case and punctuation)')],
+    text: [L('ASR 转写不同', 'ASR differs'), 'na', L('talk-bench 的 ASR 把回复原文转写得不一样：日期、数字、专有名词最常见', "talk-bench's ASR transcribed the reply differently: most often dates, numbers and proper nouns")],
+    cut: [L('没播完', 'Cut off'), 'warn', L('回复只有一部分出现在录音里：被用户插话打断，或通话已结束', 'Only part of the reply is in the recording: the user barged in, or the call ended')],
+    split: [L('连播成一段', 'Played as one'), 'na', L('连着播出的几条回复，被 talk-bench 的 ASR 听成了一段', "Several replies played back to back, heard as one by talk-bench's ASR")],
+    merge: [L('被 ASR 切开', 'Split by ASR'), 'na', L('一条回复在停顿处被 talk-bench 的 ASR 切成了几段', "One reply cut into several segments at pauses by talk-bench's ASR")],
+    mixed: [L('多对多', 'Many-to-many'), 'na', L('几条回复和几段转写交错对应，常见于连播加打断', 'Several replies and several transcript segments map onto each other, common with back-to-back replies plus barge-in')],
+    records_only: [L('没播出', 'Not played'), 'warn', L('Talkdesk 生成了这条回复，但录音里没有：被打断、被下一条顶掉，或通话已结束', 'Talkdesk generated this reply but it is not in the recording: interrupted, replaced by the next one, or the call ended')],
+    conversation_only: [L('records 缺失', 'Missing in records'), 'warn', L('录音里 Agent 说了这段，records.json 里却没有对应消息', 'The Agent says this in the recording, but records.json has no matching message')],
+    greeting: [L('开场白未记录', 'Greeting not logged'), 'na', L('这次 run 的 records.json 不含开场白', "This run's records.json does not include the greeting")],
   },
 };
 
@@ -3809,14 +3824,14 @@ function renderTranscriptDiff(diff, align) {
   const seek = (s, title, approx) => {
     const label = (approx ? '≈' : '') + fmtClock(s);
     return s >= 0 && s < align.duration
-      ? `<button class="ts" type="button" data-seek="${s.toFixed(2)}" title="${esc(title)} · 点击从这里播放">${label}</button>`
-      : `<span class="ts" title="${esc(title)} · 不在录音范围内">${label}</span>`;
+      ? `<button class="ts" type="button" data-seek="${s.toFixed(2)}" title="${esc(title)} · ${L('点击从这里播放', 'click to play from here')}">${label}</button>`
+      : `<span class="ts" title="${esc(title)} · ${L('不在录音范围内', 'outside the recording')}">${label}</span>`;
   };
   const when = (x, rec, sp) => {
     if (!align) return x.timestamp == null ? '' : `<span class="ts">+${(x.timestamp - t0).toFixed(1)}s</span>`;
-    if (x.span) return seek(x.span[0], `录音中 ${fmtClock(x.span[0])}–${fmtClock(x.span[1])}`);
-    const logged = rec ? 'Talkdesk 记下这条消息的时刻' : sp === 'user' ? '模拟器说完的时刻' : 'ASR 出结果的时刻';
-    return x.timestamp == null ? '' : seek(x.timestamp - align.origin, logged + '，录音里没找到这段话', true);
+    if (x.span) return seek(x.span[0], `${L('录音中', 'In recording')} ${fmtClock(x.span[0])}–${fmtClock(x.span[1])}`);
+    const logged = rec ? L('Talkdesk 记下这条消息的时刻', 'When Talkdesk logged this message') : sp === 'user' ? L('模拟器说完的时刻', 'When the simulator finished speaking') : L('ASR 出结果的时刻', 'When the ASR returned');
+    return x.timestamp == null ? '' : seek(x.timestamp - align.origin, logged + L('，录音里没找到这段话', '; not found in the recording'), true);
   };
   const words = runs => runs.map(([t, differs]) => {
     if (!differs) return esc(t);
@@ -3825,14 +3840,14 @@ function renderTranscriptDiff(diff, align) {
   }).join('');
   const bubble = (x, rec, row) => {
     const heard = rec && row.conversation.length && x.heard != null && x.heard < 0.9
-      ? ` <span class="badge warn" title="这条回复的词只有 ${Math.round(x.heard * 100)}% 出现在录音的转写里">播出 ${Math.round(x.heard * 100)}%</span>` : '';
+      ? ` <span class="badge warn" title="${L(`这条回复的词只有 ${Math.round(x.heard * 100)}% 出现在录音的转写里`, `Only ${Math.round(x.heard * 100)}% of this reply's words are in the recording's transcript`)}">${L('播出', 'Played')} ${Math.round(x.heard * 100)}%</span>` : '';
     const action = x.action && x.action !== 'send_to_user' ? ` <span class="badge na">${esc(x.action)}</span>` : '';
     const head = [TD_WHO[row.speaker] + (x.by ? ` (${esc(x.by)})` : ''), rec ? '' : `turn ${x.turn_index ?? ''}`, when(x, rec, row.speaker)];
     return `<div class="td-b"${x.span ? ` data-span="${x.span.join(',')}"` : ''}>
       <div class="who">${head.filter(Boolean).join(' · ')}${heard}${action}</div>
       <div class="bubble">${words(x.runs)}</div></div>`;
   };
-  const none = (rec, sp) => `<div class="td-none">${rec ? 'records.json 里没有' : sp === 'user' ? '模拟器没说这句' : '录音里没有'}</div>`;
+  const none = (rec, sp) => `<div class="td-none">${rec ? L('records.json 里没有', 'Not in records.json') : sp === 'user' ? L('模拟器没说这句', 'The simulator did not say this') : L('录音里没有', 'Not in the recording')}</div>`;
 
   const rows = diff.rows.map(row => {
     const [label, cls, why] = TD_KINDS[row.speaker][row.kind] || [row.kind, 'na', ''];
@@ -3847,24 +3862,24 @@ function renderTranscriptDiff(diff, align) {
 
   const legend = ['user', 'agent'].map(sp => {
     const counts = diff.counts[sp] || {}, total = diff.totals[sp];
-    return `<div><h4>${TD_WHO[sp]} <span class="muted">· conversation.json ${total.conversation} 段，records.json ${total.records} 条</span></h4>
+    return `<div><h4>${TD_WHO[sp]} <span class="muted">· ${L(`conversation.json ${total.conversation} 段，records.json ${total.records} 条`, `conversation.json ${total.conversation} segments, records.json ${total.records} messages`)}</span></h4>
       ${Object.entries(TD_KINDS[sp]).filter(([k]) => counts[k]).map(([k, [label, cls, why]]) => `
-      <button type="button" class="td-k" data-filter="${sp}:${k}" aria-pressed="false" title="${esc(why)} · 点击只看这一类">
+      <button type="button" class="td-k" data-filter="${sp}:${k}" aria-pressed="false" title="${esc(why)} · ${L('点击只看这一类', 'click to show only this kind')}">
         <span class="badge ${cls}">${label}</span><span class="n">${counts[k]}</span></button>`).join('')}
     </div>`;
   }).join('');
-  const gap = diff.clock_gap ? (diff.clock_gap >= 7200 ? `${(diff.clock_gap / 3600).toFixed(1)} 小时` : `${Math.round(diff.clock_gap / 60)} 分钟`) : '';
+  const gap = diff.clock_gap ? (diff.clock_gap >= 7200 ? `${(diff.clock_gap / 3600).toFixed(1)} ${L('小时', 'hours')}` : `${Math.round(diff.clock_gap / 60)} ${L('分钟', 'minutes')}`) : '';
 
   return `
-  ${gap ? `<div class="td-gap" role="note">records.json 的时间和这通电话相差 ${gap}，没有重叠：它多半是另一次会话留下的，所以下面几乎全是缺失。</div>` : ''}
+  ${gap ? `<div class="td-gap" role="note">${L(`records.json 的时间和这通电话相差 ${gap}，没有重叠：它多半是另一次会话留下的，所以下面几乎全是缺失。`, `records.json's timestamps are ${gap} away from this call, with no overlap: it most likely comes from another session, so nearly everything below is missing.`)}</div>` : ''}
   <div class="td-legend">${legend}</div>
   <div class="td-tools">
-    <label><input type="checkbox" id="tdOnly"> 只看有差异的行</label>
+    <label><input type="checkbox" id="tdOnly"> ${L('只看有差异的行', 'Only rows that differ')}</label>
     <span id="tdCount" aria-live="polite"></span>
-    <button class="navbtn" type="button" id="tdClear" hidden>清除筛选</button>
+    <button class="navbtn" type="button" id="tdClear" hidden>${L('清除筛选', 'Clear filter')}</button>
   </div>
   <div class="td-row td-head" aria-hidden="true"><div>conversation.json</div><div></div><div>records.json</div></div>
-  ${rows || '<p class="muted">两边都没有对话。</p>'}`;
+  ${rows || `<p class="muted">${L('两边都没有对话。', 'Neither side has a conversation.')}</p>`}`;
 }
 
 function initTranscriptDiff(box) {
@@ -3884,7 +3899,7 @@ function initTranscriptDiff(box) {
     }
     only.disabled = !!filter;
     clear.hidden = !filter;
-    count.textContent = `显示 ${shown} / ${rows.length} 行`;
+    count.textContent = L(`显示 ${shown} / ${rows.length} 行`, `Showing ${shown} / ${rows.length} rows`);
   };
   box.querySelector('.td-legend').addEventListener('click', e => {
     const b = e.target.closest('.td-k');
@@ -3914,7 +3929,7 @@ function initTranscriptView(path, align) {
     try { localStorage.setItem(TD_VIEW_KEY, diff ? 'diff' : ''); } catch (e) { /* private mode */ }
     if (!diff || loaded) return;
     loaded = true;
-    box.innerHTML = '<p class="muted">对齐中…</p>';
+    box.innerHTML = `<p class="muted">${L('对齐中…', 'Aligning…')}</p>`;
     try {
       const data = await getJSON('/api/transcript_diff?path=' + encodeURIComponent(path));
       if (!box.isConnected) return;
@@ -5053,7 +5068,7 @@ async function renderScenario(path) {
 
   ${attackCardHTML(d.attack)}
 
-  ${aiCardsHTML('AI 场景报告', '一键让 AI 总结：这个任务要求什么、Agent 实际怎么做的（逐个 tool call）、做得好不好，并画出流程图。', 'scenario')}
+  ${aiCardsHTML(L('AI 场景报告', 'AI scenario report'), L('一键让 AI 总结：这个任务要求什么、Agent 实际怎么做的（逐个 tool call）、做得好不好，并画出流程图。', 'One click for an AI summary: what the task asks for, what the Agent actually did (each tool call), how well it went, and a flowchart.'), 'scenario')}
 
   ${audioNames.length ? `<div class="card"><h3>Audio</h3>
     <div class="audio-grid">
@@ -5068,14 +5083,14 @@ async function renderScenario(path) {
       <h3>Transcript
         ${turnCount != null ? `<span class="muted tr-main" style="font-weight:400">(${turnCount} ${d.transcript ? 'messages' : 'turns'} · ${toolCount} tool calls)</span>` : ''}</h3>
       ${canDiff ? `<div class="seg" id="trView" role="group" aria-label="Transcript view">
-        <button type="button" data-view="" class="${diffOn ? '' : 'active'}" aria-pressed="${!diffOn}">对话</button>
-        <button type="button" data-view="diff" class="${diffOn ? 'active' : ''}" aria-pressed="${diffOn}" title="records.json（Talkdesk 侧）和 conversation.json（talk-bench 侧）逐段对比">对比 conversation.json</button>
+        <button type="button" data-view="" class="${diffOn ? '' : 'active'}" aria-pressed="${!diffOn}">${L('对话', 'Conversation')}</button>
+        <button type="button" data-view="diff" class="${diffOn ? 'active' : ''}" aria-pressed="${diffOn}" title="${L('records.json（Talkdesk 侧）和 conversation.json（talk-bench 侧）逐段对比', 'records.json (Talkdesk side) vs conversation.json (talk-bench side), segment by segment')}">${L('对比 conversation.json', 'Compare conversation.json')}</button>
       </div>` : ''}
-      ${d.transcript?.some(x => x.kind === 'note') ? `<label class="hop-toggle tr-main" title="records.json 里 Agent 内部各部分（DISPATCH、COORDINATOR、ACTION_AGENT、RESPOND…）之间的转交与回复">
-        <input type="checkbox" id="hopToggle"${hopsOn ? ' checked' : ''}> 内部流转</label>` : ''}
-      ${d.llm_calls?.length ? `<label class="hop-toggle tr-main" title="本地 LLM 代理记录的每次模型调用：prompt、时延、token${d.llm_calls_hidden
-        ? `。另有 ${d.llm_calls_hidden} 次调用发生在这个 trial 运行期间，但对话内容属于同时运行的其他 trial，已隐藏` : ''}">
-        <input type="checkbox" id="llmToggle"${llmOn ? ' checked' : ''}> LLM 调用 (${d.llm_calls.length}${d.llm_calls_hidden ? ` · 隐藏 ${d.llm_calls_hidden} 次其他 trial 的` : ''})</label>` : ''}
+      ${d.transcript?.some(x => x.kind === 'note') ? `<label class="hop-toggle tr-main" title="${L('records.json 里 Agent 内部各部分（DISPATCH、COORDINATOR、ACTION_AGENT、RESPOND…）之间的转交与回复', 'Hand-offs and replies between the Agent\'s internal parts (DISPATCH, COORDINATOR, ACTION_AGENT, RESPOND…) in records.json')}">
+        <input type="checkbox" id="hopToggle"${hopsOn ? ' checked' : ''}> ${L('内部流转', 'Internal hops')}</label>` : ''}
+      ${d.llm_calls?.length ? `<label class="hop-toggle tr-main" title="${L('本地 LLM 代理记录的每次模型调用：prompt、时延、token', 'Every model call recorded by the local LLM proxy: prompt, latency, tokens')}${d.llm_calls_hidden
+        ? L(`。另有 ${d.llm_calls_hidden} 次调用发生在这个 trial 运行期间，但对话内容属于同时运行的其他 trial，已隐藏`, `. Another ${d.llm_calls_hidden} calls happened while this trial ran but belong to other trials running at the same time, so they are hidden`) : ''}">
+        <input type="checkbox" id="llmToggle"${llmOn ? ' checked' : ''}> ${L('LLM 调用', 'LLM calls')} (${d.llm_calls.length}${d.llm_calls_hidden ? L(` · 隐藏 ${d.llm_calls_hidden} 次其他 trial 的`, ` · ${d.llm_calls_hidden} from other trials hidden`) : ''})</label>` : ''}
       ${turnCount ? `<span class="muted tr-main" id="trStatus" style="font-size:12px" aria-live="polite"></span>
       <button class="navbtn tr-main" id="trBtn" type="button">中文翻译</button>` : ''}
     </div>
@@ -5297,7 +5312,7 @@ function loadMermaid() {
       const s = document.createElement('script');
       s.src = 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';
       s.onload = () => resolve(window.mermaid);
-      s.onerror = () => { _mermaidPromise = null; s.remove(); reject(new Error('无法加载 mermaid（离线或 CDN 被拦截）')); };
+      s.onerror = () => { _mermaidPromise = null; s.remove(); reject(new Error(L('无法加载 mermaid（离线或 CDN 被拦截）', 'Could not load mermaid (offline, or the CDN is blocked)'))); };
       document.head.appendChild(s);
     });
   }
@@ -5338,7 +5353,7 @@ async function renderMermaidIn(root) {
   try {
     mermaid = await loadMermaid();
   } catch (e) {
-    blocks.forEach(code => note(code.parentElement, e.message + '，以下为流程图源码'));
+    blocks.forEach(code => note(code.parentElement, e.message + L('，以下为流程图源码', '; flowchart source below')));
     return;
   }
   mermaid.initialize({
@@ -5357,7 +5372,7 @@ async function renderMermaidIn(root) {
       place(pre, svg);
     } catch (err) {
       document.getElementById('d' + id)?.remove();  // mermaid may leave its temp node behind
-      note(pre, '流程图渲染失败（mermaid 语法错误），以下为源码');
+      note(pre, L('流程图渲染失败（mermaid 语法错误），以下为源码', 'Flowchart failed to render (mermaid syntax error); source below'));
     }
   }
 }
@@ -5368,7 +5383,7 @@ const aiCardsHTML = (reportTitle, reportHint, subject) => `
     <div class="report-head">
       <h3>${ICONS.sparkle}${reportTitle}</h3>
       <span class="muted" id="reportStatus" style="font-size:12px" aria-live="polite"></span>
-      <button class="navbtn" id="reportBtn" type="button">生成报告</button>
+      <button class="navbtn" id="reportBtn" type="button">${L('生成报告', 'Generate report')}</button>
     </div>
     <div class="muted" style="font-size:12.5px;margin-top:6px">${reportHint}</div>
     <div id="reportBody" class="markdown-body report-body" hidden></div>
@@ -5376,7 +5391,7 @@ const aiCardsHTML = (reportTitle, reportHint, subject) => `
       <div id="chatLog" class="chat-log"></div>
       <div class="chat-input">
         <label class="chat-label" for="chatText">${ICONS.bot}Ask AI</label>
-        <input id="chatText" placeholder="关于这个 ${subject} 自由提问更细节的问题…">
+        <input id="chatText" placeholder="${L(`关于这个 ${subject} 自由提问更细节的问题…`, `Ask anything about this ${subject}…`)}">
         <button class="navbtn" id="chatSend" type="button">Send</button>
       </div>
     </div>
@@ -5385,7 +5400,7 @@ const aiCardsHTML = (reportTitle, reportHint, subject) => `
 /* ---------- one-click AI reports (scenario and run) ---------- */
 const REPORTS = {};  // markdown per run/scenario path, kept for the session
 
-function initReport(path, endpoint = '/api/scenario_report', eta = '生成中…（约 10–60 秒）') {
+function initReport(path, endpoint = '/api/scenario_report', eta = L('生成中…（约 10–60 秒）', 'Generating… (about 10–60 seconds)')) {
   const btn = document.getElementById('reportBtn');
   const body = document.getElementById('reportBody');
   const status = document.getElementById('reportStatus');
@@ -5394,7 +5409,7 @@ function initReport(path, endpoint = '/api/scenario_report', eta = '生成中…
     body.hidden = false;
     body.innerHTML = renderMarkdown(md);
     renderMermaidIn(body);
-    btn.textContent = '重新生成';
+    btn.textContent = L('重新生成', 'Regenerate');
   };
   if (REPORTS[path]) show(REPORTS[path]);
   btn.addEventListener('click', async () => {
@@ -5404,9 +5419,9 @@ function initReport(path, endpoint = '/api/scenario_report', eta = '生成中…
     if (REPORTS[path]) body.classList.add('refreshing');
     else { body.hidden = false; body.innerHTML = '<div class="skel" style="width:40%"></div><div class="skel"></div><div class="skel" style="width:85%"></div>'; }
     try {
-      const res = await postJSON(endpoint, { path });
+      const res = await postJSON(endpoint, { path, lang: LANG });
       REPORTS[path] = res.report;
-      status.textContent = `由 ${displayModelName(LLM_MODEL)} 生成`;
+      status.textContent = L(`由 ${displayModelName(LLM_MODEL)} 生成`, `Generated by ${displayModelName(LLM_MODEL)}`);
       show(res.report);
     } catch (e) {
       status.textContent = '⚠ ' + e.message;
@@ -5430,7 +5445,7 @@ const TASK_TRANSLATIONS = {};  // per scenario path, for the session; the server
 function initTaskTranslation(path, cached, panel = document.getElementById('taskPanel')) {
   const btn = panel?.querySelector('.tp-tr-btn');
   const status = panel?.querySelector('.tp-tr-status');
-  if (!btn) return;
+  if (!btn || LANG === 'en') return;
   const norm = t => t.replace(/\r\n?/g, '\n');  // the page's text has HTML's line endings
   const map = TASK_TRANSLATIONS[path] ||= {};
   const merge = m => { for (const [k, v] of Object.entries(m || {})) map[norm(k)] = v; };
@@ -5475,7 +5490,7 @@ function initTranslation(path, cached) {
   const box = document.getElementById('transcript');
   const btn = document.getElementById('trBtn');
   const status = document.getElementById('trStatus');
-  if (!btn) return;
+  if (!btn || LANG === 'en') return;
   if (cached) TRANSLATIONS[path] = cached;
   const setPref = on => { try { localStorage.setItem(TR_KEY, on ? '1' : ''); } catch (e) { /* private mode */ } };
   let shown = false;
@@ -5587,6 +5602,17 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 applyTheme();
+
+/* ---------- language: Chinese UI text ↔ English (see L() in <head>); a reload re-renders every string ---------- */
+{
+  const btn = document.getElementById('langBtn');
+  btn.textContent = LANG === 'en' ? 'ZH' : 'EN';  // no CJK on the page in English mode, this included
+  btn.title = LANG === 'en' ? 'Switch to Chinese' : 'Switch to English';
+  btn.addEventListener('click', () => {
+    try { localStorage.setItem('viewer_lang', LANG === 'en' ? 'zh' : 'en'); } catch (e) { return; }
+    location.reload();
+  });
+}
 
 /* ---------- one-time UI wiring (event delegation — nothing rebinds on re-render) ---------- */
 const closeNav = () => document.body.classList.remove('nav-open');

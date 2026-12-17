@@ -3437,6 +3437,19 @@ def api_chat(req: ChatRequest):
 
 class ReportRequest(BaseModel):
     path: str  # "<run>/<scenario>" for scenario reports, "<run>" for run reports
+    lang: str = "zh"  # "en" when the page is in English mode: the report is written in English
+
+
+# the report prompts are written in Chinese; English mode keeps their structure and asks for English output
+_ENGLISH_REPORT = (
+    "\n\nOutput language: write the entire report in English, including every ### section heading "
+    "(translate the headings above), table headers and mermaid labels. Keep scenario ids, tool names "
+    "and field names exactly as written."
+)
+
+
+def _report_prompt(prompt: str, lang: str) -> str:
+    return prompt + (_ENGLISH_REPORT if lang == "en" else "")
 
 
 _SCENARIO_REPORT_PROMPT = """\
@@ -3473,7 +3486,7 @@ def api_scenario_report(req: ReportRequest):
         "the artifacts below and cite specific turns or tool calls as evidence; if something "
         "is not in the context, say so instead of guessing. "
     ), _scenario_context(sdir, modality))
-    return {"report": _complete(system, [{"role": "user", "content": _SCENARIO_REPORT_PROMPT}], timeout=120)}
+    return {"report": _complete(system, [{"role": "user", "content": _report_prompt(_SCENARIO_REPORT_PROMPT, req.lang)}], timeout=120)}
 
 
 _RUN_REPORT_PROMPT = """\
@@ -3538,7 +3551,7 @@ def api_run_report(req: ReportRequest):
         "pass, and may be capped; if something is not in the context, say so instead of "
         "guessing. "
     ), _run_context(run_dir, modality))
-    prompt = [{"role": "user", "content": _run_report_prompt(modality)}]
+    prompt = [{"role": "user", "content": _report_prompt(_run_report_prompt(modality), req.lang)}]
     return {"report": _complete(system, prompt, timeout=300)}  # large runs: big context and a long structured answer
 
 
