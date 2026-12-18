@@ -1742,7 +1742,7 @@ async function loadRuns() {
 const listState = { q: '', agent_name: '', modality: '', view: 'all', sort: 'timestamp', dir: -1 };
 
 // collapse agent variants into a fixed set of families for the sidebar filter
-const AGENT_GROUPS = ['TalkDesk', 'ElevenLabs', 'Gemini-3.1-flash-live', 'GPT-Realtime-2.1', 'others'];
+const AGENT_GROUPS = ['TalkDesk', 'ElevenLabs', 'Gemini-3.1-flash-live', 'GPT-Realtime-2', 'others'];
 
 function agentGroup(name) {
   const n = (name || '').toLowerCase();
@@ -1750,7 +1750,7 @@ function agentGroup(name) {
   if (n.includes('talkdesk')) return 'TalkDesk';
   if (n.includes('elevenlabs')) return 'ElevenLabs';
   if (n.includes('gemini')) return 'Gemini-3.1-flash-live';
-  if (n.includes('realtime')) return 'GPT-Realtime-2.1';
+  if (n.includes('realtime')) return 'GPT-Realtime-2';
   return 'others';
 }
 
