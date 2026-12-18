@@ -5846,7 +5846,7 @@ function talkdeskPresets(plat) {
 # test runs there. Needs the MCP tool server, started from talk-bench-talkdesk/:
 ${mcpStart}
 agent:
-  name: my-talkdesk-autopilot-${plat}
+  name: talkdesk-autopilot-${plat}
   module: talkdesk_agent.agent.TalkdeskAgent
 ${P.local ? `  # one trial at a time: each local trial streams audio both ways for the simulator AND the
   # platform's own ASR/TTS, all over the link to Azure; 3 at once timed out greetings (2026-12-03)
@@ -5874,7 +5874,7 @@ ${auth}` },
 # Needs the MCP tool server, started from talk-bench-talkdesk/:
 ${mcpStart}
 agent:
-  name: my-talkdesk-text-agent-${plat}
+  name: talkdesk-text-agent-${plat}
   module: talkdesk_agent.text_agent.TalkdeskTextAgent
 ${P.local ? `  # one trial at a time: every LLM call of the local platform crosses to Azure
   agents_max_supported_concurrency: 1
@@ -5896,7 +5896,7 @@ ${auth}` },
 const AGENT_PRESETS = [  // Gemini Live, then the Talkdesk presets (QA, STG, Local)
   { id: 'gemini-live', label: 'Gemini Live', modality: 'voice', module: 'voice_agent.gemini_live.GeminiLiveAgent',
     yaml: `agent:
-  name: my-gemini-live
+  name: gemini-live
   module: voice_agent.gemini_live.GeminiLiveAgent
   params:
     model: gemini-3.8-live            # Vertex AI: gemini-3.8-live | gemini-live-2.5-flash-native-audio
@@ -5914,7 +5914,7 @@ const AGENT_PRESETS = [  // Gemini Live, then the Talkdesk presets (QA, STG, Loc
   ...talkdeskPresets('local'),
   { id: 'openai-realtime', label: 'OpenAI Realtime', modality: 'voice', module: 'voice_agent.openai_realtime.OpenAIRealtimeAgent',
     yaml: `agent:
-  name: my-openai-realtime
+  name: openai-realtime
   module: voice_agent.openai_realtime.OpenAIRealtimeAgent
   agents_max_supported_concurrency: 3   # the --max-concurrency default; use 1 on low OpenAI usage tiers
   params:
@@ -5936,7 +5936,7 @@ const AGENT_PRESETS = [  // Gemini Live, then the Talkdesk presets (QA, STG, Loc
 # the tools, Azure Speech speaks the reply. Credentials come from the checkout's .env
 # (AZURE_API_BASE / AZURE_API_KEY, AZURE_SPEECH_KEY / AZURE_SPEECH_REGION).
 agent:
-  name: my-cascaded-agent
+  name: cascaded-agent
   module: voice_agent.cascaded.CascadedAgent
   params:
     llm_model: azure/gpt-4.1            # azure/<deployment>; gpt-6* and Claude: azure/responses/<deployment>
@@ -5949,7 +5949,7 @@ agent:
 ` },
   { id: 'elevenlabs', label: 'ElevenLabs agent (voice)', modality: 'voice', module: 'voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent',
     yaml: `agent:
-  name: my-elevenlabs-agent
+  name: elevenlabs-agent
   module: voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent
   agents_max_supported_concurrency: 1
   # Tools served by an MCP server instead of client / workspace tools:
@@ -5968,7 +5968,7 @@ agent:
 ` },
   { id: 'elevenlabs-text', label: 'ElevenLabs agent (text)', modality: 'text', module: 'voice_agent.elevenlabs_sdk.ElevenLabsSdkTextAgent',
     yaml: `agent:
-  name: my-elevenlabs-text-agent
+  name: elevenlabs-text-agent
   module: voice_agent.elevenlabs_sdk.ElevenLabsSdkTextAgent
   agents_max_supported_concurrency: 2
   params:
@@ -5983,7 +5983,7 @@ agent:
     yaml: `# Any VoiceAgent / TextAgent subclass importable in the checkout.
 # params are passed to its constructor as keyword arguments.
 agent:
-  name: my-agent
+  name: agent
   module: my_package.my_agent.MyAgent
   params: {}
 ` },
@@ -7357,7 +7357,7 @@ async function renderTest(params) {
       <div class="field wide">
         <div class="field" id="yamlBox" hidden>
           <label for="agentYaml">agent.yaml</label>
-          <textarea id="agentYaml" rows="18" spellcheck="false" placeholder="agent:&#10;  name: my-agent&#10;  module: voice_agent.openai_realtime.OpenAIRealtimeAgent&#10;  params:&#10;    model: gpt-realtime-2"></textarea>
+          <textarea id="agentYaml" rows="18" spellcheck="false" placeholder="agent:&#10;  name: agent&#10;  module: voice_agent.openai_realtime.OpenAIRealtimeAgent&#10;  params:&#10;    model: gpt-realtime-2"></textarea>
         </div>
         <div class="yaml-foot">
           <span class="help" id="agentInfo"></span>
@@ -8455,6 +8455,9 @@ function routeDirection(from, to) {
 }
 
 async function route() {
+  // Runs once named my-<agent>-… (the old presets' prefix) were renamed: old links land on the new name.
+  const legacy = location.hash.replace(/([=,\/]|%2F|%2C)my-(?=[^\/&,?%]*-\d+trials-)/g, '$1');
+  if (legacy !== location.hash) { location.replace(legacy); return; }
   const h = decodeURIComponent(location.hash);
   const raw = location.hash, params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1 || raw.length));
   const seq = ++routeSeq;

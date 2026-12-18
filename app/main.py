@@ -5021,6 +5021,23 @@ def _pin_agent_param(text: str, key: str, value: str, note: str) -> str:
 _REALTIME_PIN_NOTE = "pinned by the viewer: its OPENAI_BASE_URL for tests is the simulator's proxy"
 
 
+def _drop_my_prefix(text: str, agent: dict[str, Any]) -> str:
+    """Agent YAML text without the old presets' `my-` name prefix (the run dir is named after the agent):
+    an imported or archived config that still says `name: my-x` runs as `x`. agent["name"] follows."""
+    name = str(agent.get("name") or "")
+    if not name.startswith("my-") or len(name) <= 3:
+        return text
+    agent["name"] = name[3:]
+    pat = re.compile(r"^(\s*name:\s*[\"']?)" + re.escape(name) + r"(?=[\"']?\s*(#.*)?$)", re.M)
+    new, n = pat.subn(lambda m: m.group(1) + name[3:], text, count=1)
+    if n:
+        return new
+    doc = yaml.safe_load(text)  # flow mapping or JSON: rewrite, comments lost
+    block = doc["agent"] if isinstance(doc.get("agent"), dict) else doc
+    block["name"] = name[3:]
+    return _dump_yaml(doc)
+
+
 def _new_job(**fields: Any) -> dict[str, Any]:
     return {
         "id": uuid.uuid4().hex[:12], "created": _now_iso(), "started": time.time(), "finished": None,
@@ -5386,6 +5403,7 @@ def _prepare_test(body: TestJobBody) -> dict[str, Any]:
     if len(body.config_text) > 200_000:
         raise HTTPException(status_code=413, detail="agent config is too large")
     agent, _extra = _parse_config_text(body.config_text)  # same checks talk-bench's AgentConfig makes
+    config_text = _drop_my_prefix(body.config_text, agent)
     if body.user_simulator not in USER_SIMULATORS:
         raise HTTPException(status_code=400, detail=f"user_simulator must be one of {', '.join(USER_SIMULATORS)}")
     if body.user_simulator == "tau2" and _is_text_module(agent["module"]):
@@ -5432,7 +5450,7 @@ def _prepare_test(body: TestJobBody) -> dict[str, Any]:
                 f"the process audit has no ruleset for --domain {domain} "
                 f"(it has: {', '.join(_process_audit_domains(root)) or 'none'})"))
     return {"attack_dataset": attack_dataset, "process_audit": bool(body.process_audit),
-        "agent": agent, "root": root, "launcher": launcher, "config_text": body.config_text,
+        "agent": agent, "root": root, "launcher": launcher, "config_text": config_text,
         "source": body.source, "domain": domain, "split": split, "scenario_ids": scenario_ids,
         "user_simulator": body.user_simulator, "speech_complexity": speech_complexity,
     }
