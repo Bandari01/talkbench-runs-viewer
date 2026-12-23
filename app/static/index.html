@@ -5932,6 +5932,7 @@ const AGENT_PRESETS = [
     yaml: `agent:
   name: gemini-live
   module: voice_agent.gemini_live.GeminiLiveAgent
+  agents_max_supported_concurrency: 5   # 5 tasks at a time: a 5-way Cedarway trial ran clean (2026-12-23)
   params:
     model: gemini-3.8-live            # Vertex AI: gemini-3.8-live | gemini-live-2.5-flash-native-audio
     vertex_project: aiplatform-20260114
