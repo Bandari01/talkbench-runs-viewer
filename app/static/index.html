@@ -5862,10 +5862,8 @@ ${mcpStart}
 agent:
   name: talkdesk-autopilot-${plat}
   module: talkdesk_agent.agent.TalkdeskAgent
-${P.local ? `  # one trial at a time: each local trial streams audio both ways for the simulator AND the
-  # platform's own ASR/TTS, all over the link to Azure; 3 at once timed out greetings (2026-12-03)
-  agents_max_supported_concurrency: 1
-` : ''}  mcp:
+  agents_max_supported_concurrency: 3   # three tasks at a time, like every agent (2026-12-23)
+  mcp:
     server_url: "${mcpUrl}"
     identity_transport:
       type: platform_interaction_id
@@ -5890,9 +5888,8 @@ ${mcpStart}
 agent:
   name: talkdesk-text-agent-${plat}
   module: talkdesk_agent.text_agent.TalkdeskTextAgent
-${P.local ? `  # one trial at a time: every LLM call of the local platform crosses to Azure
-  agents_max_supported_concurrency: 1
-` : ''}  mcp:
+  agents_max_supported_concurrency: 3   # three tasks at a time, like every agent (2026-12-23)
+  mcp:
     server_url: "${mcpUrl}"
     identity_transport:
       type: platform_interaction_id
@@ -5916,7 +5913,7 @@ const AGENT_PRESETS = [
     yaml: `agent:
   name: elevenlabs-agent
   module: voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent
-  agents_max_supported_concurrency: 1
+  agents_max_supported_concurrency: 3
   # Tools served by an MCP server instead of client / workspace tools:
   # mcp:
   #   server_url: "https://<your-tunnel>.ngrok-free.dev"
@@ -5973,7 +5970,7 @@ agent:
 agent:
   name: gpt-live-1-2-astra
   module: voice_agent.openai_live.OpenAILiveAgent
-  agents_max_supported_concurrency: 2   # three parallel sessions drew HTTP 408 bursts from Azure
+  agents_max_supported_concurrency: 3   # 3 drew HTTP 408 bursts from Azure once (2026-12); drop to 2 if they return
   params:
     model: gpt-live-1.2
     backend_model: gpt-6-astra
@@ -6038,7 +6035,7 @@ agent:
     yaml: `agent:
   name: elevenlabs-text-agent
   module: voice_agent.elevenlabs_sdk.ElevenLabsSdkTextAgent
-  agents_max_supported_concurrency: 2
+  agents_max_supported_concurrency: 3
   params:
     agent_id: "<agent_id of your ElevenLabs agent>"
     language: en
