@@ -5862,7 +5862,7 @@ ${mcpStart}
 agent:
   name: talkdesk-autopilot-${plat}
   module: talkdesk_agent.agent.TalkdeskAgent
-  agents_max_supported_concurrency: 3   # three tasks at a time, like every agent (2026-12-23)
+  agents_max_supported_concurrency: ${P.local ? 5 : 3}   # ${P.local ? '5-way Cedarway trial ran clean (2026-12-23)' : 'the local platform runs 5; QA/STG untried above 3'}
   mcp:
     server_url: "${mcpUrl}"
     identity_transport:
@@ -5888,7 +5888,7 @@ ${mcpStart}
 agent:
   name: talkdesk-text-agent-${plat}
   module: talkdesk_agent.text_agent.TalkdeskTextAgent
-  agents_max_supported_concurrency: 3   # three tasks at a time, like every agent (2026-12-23)
+  agents_max_supported_concurrency: ${P.local ? 5 : 3}   # ${P.local ? '5-way Cedarway trial ran clean (2026-12-23)' : 'the local platform runs 5; QA/STG untried above 3'}
   mcp:
     server_url: "${mcpUrl}"
     identity_transport:
@@ -5913,7 +5913,7 @@ const AGENT_PRESETS = [
     yaml: `agent:
   name: elevenlabs-agent
   module: voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent
-  agents_max_supported_concurrency: 3
+  agents_max_supported_concurrency: 5   # 5-way Cedarway trial ran clean (2026-12-23)
   # Tools served by an MCP server instead of client / workspace tools:
   # mcp:
   #   server_url: "https://<your-tunnel>.ngrok-free.dev"
@@ -5950,7 +5950,7 @@ const AGENT_PRESETS = [
 agent:
   name: openai-realtime-2-1
   module: voice_agent.openai_realtime.OpenAIRealtimeAgent
-  agents_max_supported_concurrency: 3
+  agents_max_supported_concurrency: 5   # 5-way Cedarway trial ran clean (2026-12-23)
   params:
     model: gpt-realtime-2.1
     voice: marin
@@ -5971,7 +5971,7 @@ agent:
 agent:
   name: gpt-live-1-2-astra
   module: voice_agent.openai_live.OpenAILiveAgent
-  agents_max_supported_concurrency: 3   # 3 drew HTTP 408 bursts from Azure once (2026-12); drop to 2 if they return
+  agents_max_supported_concurrency: 5   # 5-way Cedarway trial ran clean (2026-12-23) without 408s; drop it if 408 bursts return
   params:
     model: gpt-live-1.2
     backend_model: gpt-6-astra
@@ -5986,7 +5986,7 @@ agent:
 agent:
   name: nova-2-sonic
   module: voice_agent.nova_sonic.NovaSonicAgent
-  agents_max_supported_concurrency: 3
+  agents_max_supported_concurrency: 3   # at 5 Bedrock streams failed (InvalidStateError, 4 of 10 tasks retried, 1 errored; 2026-12-23)
   params:
     model: amazon.nova-2-sonic-v1:0
     voice: matthew
@@ -6001,7 +6001,7 @@ agent:
     yaml: `agent:
   name: openai-realtime
   module: voice_agent.openai_realtime.OpenAIRealtimeAgent
-  agents_max_supported_concurrency: 3   # the --max-concurrency default; use 1 on low OpenAI usage tiers
+  agents_max_supported_concurrency: 5   # 5-way Cedarway trial ran clean (2026-12-23); use 1 on low OpenAI usage tiers
   params:
     model: gpt-realtime-2            # for Azure: the deployment name, plus base_url below
     # base_url: "https://<resource>.openai.azure.com/openai/v1"
@@ -6023,6 +6023,7 @@ agent:
 agent:
   name: cascaded-agent
   module: voice_agent.cascaded.CascadedAgent
+  agents_max_supported_concurrency: 5   # 5-way Cedarway trial ran clean (2026-12-23)
   params:
     llm_model: azure/gpt-4.1            # azure/<deployment>; gpt-6* and Claude: azure/responses/<deployment>
     asr_model: azure-speech/en-US
