@@ -1747,14 +1747,17 @@ async function loadRuns() {
 const listState = { q: '', agent_name: '', modality: '', view: 'all', sort: 'timestamp', dir: -1 };
 
 // collapse agent variants into a fixed set of families for the sidebar filter
-const AGENT_GROUPS = ['TalkDesk', 'ElevenLabs', 'Gemini-3.1-flash-live', 'GPT-Realtime-2', 'others'];
+const AGENT_GROUPS = ['TalkDesk', 'ElevenLabs', 'Gemini Live', 'GPT-Realtime-2.1', 'GPT-Live 1.2', 'Nova 2 Sonic', 'GPT-Realtime-2', 'others'];
 
 function agentGroup(name) {
   const n = (name || '').toLowerCase();
   if (!n) return '';  // runs without an agent name stay reachable only under "All agents"
+  if (n.includes('gpt-live')) return 'GPT-Live 1.2';  // before talkdesk: GPT-Live fronting a Talkdesk agent is still a GPT-Live run
   if (n.includes('talkdesk')) return 'TalkDesk';
   if (n.includes('elevenlabs')) return 'ElevenLabs';
-  if (n.includes('gemini')) return 'Gemini-3.1-flash-live';
+  if (n.includes('gemini')) return 'Gemini Live';
+  if (n.includes('nova')) return 'Nova 2 Sonic';
+  if (n.includes('realtime-2-1')) return 'GPT-Realtime-2.1';
   if (n.includes('realtime')) return 'GPT-Realtime-2';
   return 'others';
 }
