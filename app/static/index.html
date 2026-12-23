@@ -728,6 +728,7 @@
   .table-card :is(td, th):is(.starcell, .eyecell, .delcell, .col-star, .col-hide, .col-del) { width: 28px; padding-inline: 0; }  /* icon columns: as wide as their 28px targets */
   .row-link { color: inherit; }
   .run-link { display: block; font-weight: 500; overflow-wrap: anywhere; }
+  .agent-sys { font-weight: 400; color: var(--muted); }
   /* <N>trials-<timestamp>-run-<id>: repeats the Time column, so one line. width 0 / min-width 100%: it never widens the column */
   .run-sub { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 12.5px; line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
   .run-sub .mode-ic { display: inline-flex; flex: none; }
@@ -1810,6 +1811,7 @@ function filteredRuns() {
       (!listState.modality || r.modality === listState.modality) &&
       (!listState.q || r.run_name.toLowerCase().includes(listState.q)
         || (r.agent_name || '').toLowerCase().includes(listState.q)
+        || (r.agent_system_name || '').toLowerCase().includes(listState.q)
         || (NOTES[r.path] || '').toLowerCase().includes(listState.q))),
   };
 }
@@ -1822,6 +1824,9 @@ const copyNameBtn = name => `<button class="copy-run-name" type="button" data-ru
 // Line 1 is the agent (the link), line 2 the task set · trials · mode. A run's name is
 // <agent>-<task set>-<N>trials-<timestamp>-run-<id>: the timestamp repeats the Time column and the id
 // only tells reruns apart, so both stay in the tooltip. Names that don't start with the agent keep the old split.
+// a Talkdesk run's agent system (cedarway-optimized-multi-agent-local): the run records only its id
+const agentSysHTML = r => r?.agent_system_name
+  ? `<span class="agent-sys" title="agent_system_id ${esc(r.agent_system_id || '')}"> · ${esc(r.agent_system_name)}</span>` : '';
 const runNameHTML = (r, href) => {
   const name = String(r.run_name ?? ''), agent = r.agent_name || '';
   const m = name.match(/^(.+?)-(\d+)trials-/);
@@ -1831,7 +1836,7 @@ const runNameHTML = (r, href) => {
     own ? config.slice(agent.length + 1) : agent !== config && agent,
     m && `${m[2]} trial${m[2] === '1' ? '' : 's'}`,
   ].filter(Boolean).map(esc).join(' · ');
-  return `<a class="row-link run-link" href="${href}" title="${esc(name)}">${esc(own ? agent : config)}</a>`
+  return `<a class="row-link run-link" href="${href}" title="${esc(name)}">${esc(own ? agent : config)}${agentSysHTML(r)}</a>`
     + `<span class="run-sub">${r.modality ? `<span class="mode-ic" title="${modalityLabel(r.modality)}" aria-label="${modalityLabel(r.modality)}">${r.modality === 'voice' ? ICONS.mic : ICONS.chat}</span>` : ''}${sub}${
       r.user_simulator === 'tau2' ? ' · <span title="Caller simulated by tau2-bench’s native user simulator">τ² user</span>' : ''}</span>`;
 };
@@ -2369,7 +2374,7 @@ async function renderRun(path) {
   <div class="crumbs"><a href="#">All runs</a> / ${esc(path)}</div>
   <div class="card">
     <div class="detail-heading">
-      <h2><span class="starcell" id="runStar" data-path="${esc(path)}">${starIcon(path)}</span> ${esc(res?.agent_name || path)}</h2>
+      <h2><span class="starcell" id="runStar" data-path="${esc(path)}">${starIcon(path)}</span> ${esc(res?.agent_name || path)}${agentSysHTML(d)}</h2>
       ${res?.run_context?.agent_config ? `<a class="navbtn" href="#/test?from=${encodeURIComponent(path)}" title="Open the Run test page with this run's agent config and task set filled in">Re-run this agent…</a>` : ''}
       <a class="navbtn" href="#/compare?a=${encodeURIComponent(path)}">Compare with…</a>
       <details class="menu">
@@ -2957,7 +2962,7 @@ let CUR_CMP = null;  // the /api/compare payload while the compare page is on sc
 
 // the A / B mark of the run pickers, for headers and labels that name a side
 const sideTag = side => `<span class="side-tag${side === 'b' ? ' b' : ''}">${side.toUpperCase()}</span>`;
-const cmpShortName = r => `${r.agent_name || r.path.split('-1trials-')[0]}${r.modality ? ` (${modalityLabel(r.modality)})` : ''}`;
+const cmpShortName = r => `${r.agent_name || r.path.split('-1trials-')[0]}${r.agent_system_name ? ` · ${r.agent_system_name}` : ''}${r.modality ? ` (${modalityLabel(r.modality)})` : ''}`;
 
 // The other side of the comparison worth defaulting to: same domain and task count,
 // opposite modality — the only pairing where a text-vs-voice delta means anything.
@@ -2993,11 +2998,11 @@ const runSubline = r => [
 const runScenarioBadge = r => r.has_results
   ? `<span class="badge ${r.scenarios_passed === r.scenarios_total ? 'pass' : 'fail'}">${r.scenarios_passed}/${r.scenarios_total}</span>`
   : '<span class="badge na">no results</span>';
-const runSearchText = r => [r.run_name, r.agent_name, modalityLabel(r.modality),
+const runSearchText = r => [r.run_name, r.agent_name, r.agent_system_name || '', modalityLabel(r.modality),
   r.user_simulator === 'tau2' ? 'tau2 user simulator' : '',
   (r.domains || []).join(' '), NOTES[r.path] || ''].join(' ').toLowerCase();
 
-const runTitleHTML = r => `<span class="rc-title"><span>${esc(r.agent_name || r.run_name)}</span>${
+const runTitleHTML = r => `<span class="rc-title"><span>${esc(r.agent_name || r.run_name)}${agentSysHTML(r)}</span>${
   modalityTag(r.modality)}${userSimTag(r.user_simulator)}${STARS.has(r.path) ? `<span class="star on">${ICONS.star}</span>` : ''}</span>`;
 
 // Hidden runs stay out of the list — the eye icon means "stop showing me this" — unless one of
@@ -7004,6 +7009,7 @@ function jobRowHTML(j, resumable) {
   <tr class="${testState.selected === j.id ? 'tr-selected' : ''}">
     <td class="nowrap jc-status">${jobStatusHTML(j)}</td>
     <td class="jc-agent" title="${esc(j.module || '')}"><b>${esc(j.agent_name)}</b>${
+      j.agent_system_name ? `<div class="subscore" title="agent_system_id ${esc(j.agent_system_id)}">${esc(j.agent_system_name)}</div>` : ''}${
       j.owner || j.resume_of || j.cmd?.includes('--resume') || j.batch ? `<div class="subscore">${[j.owner && `by ${esc(j.owner)}`, (j.resume_of || j.cmd?.includes('--resume')) && 'resume',
         j.batch && `<span title="${L('一次启动的三个 Cedarway 测试之一', 'One of three Cedarway tests started together')} (batch ${esc(j.batch.id)})">Cedarway ×3 · ${j.batch.n}/${j.batch.of}</span>`].filter(Boolean).join(' · ')}</div>` : ''}${
       j.scheduled_for ? `<div class="subscore" title="Scheduled for ${esc(fmtLocal(j.scheduled_for))} (${esc(BROWSER_TZ)})">scheduled · ${esc(j.schedule_name)}</div>` : ''}</td>

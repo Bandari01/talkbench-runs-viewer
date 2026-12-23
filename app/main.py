@@ -222,6 +222,8 @@ def build_index() -> list[dict[str, Any]]:
             entry["agent_name"] = run_dir.name.split("-1trials-")[0]
         if eval_res:
             entry["eval_final"] = eval_res.get("final")
+        if sid := _run_agent_system_id(run_dir, results):
+            entry["agent_system_id"] = sid
         runs.append(entry)
     runs.sort(key=lambda r: r.get("timestamp") or "", reverse=True)
     _archived_run_context = contexts
@@ -274,8 +276,11 @@ def api_runs():
     if signature != _index_signature_seen:
         _invalidate_index()
         _index_signature_seen = signature
+    runs = build_index()
+    names = _agent_system_names({r["agent_system_id"] for r in runs if r.get("agent_system_id")})
     return {
-        "runs": build_index(),
+        "runs": [{**r, "agent_system_name": names[r["agent_system_id"]]} if names.get(r.get("agent_system_id")) else r
+                 for r in runs],
         "live": sorted(_live_runs()),
         "stars": sorted(_load_stars()),
         "notes": _load_run_notes(),
@@ -554,7 +559,75 @@ def api_live(path: str = Query(...)):
 
 @app.get("/api/run")
 def api_run(path: str = Query(...)):
-    return _run_payload(path, _data_dir_at_depth(path, 1, "run"))
+    run_dir = _data_dir_at_depth(path, 1, "run")
+    payload = _run_payload(path, run_dir)
+    sid = _run_agent_system_id(run_dir, payload.get("results"))
+    name = _agent_system_names({sid}).get(sid) if sid else None
+    return {**payload, "agent_system_id": sid, "agent_system_name": name} if sid else payload
+
+
+# ---- Talkdesk agent system names ----
+# A Talkdesk run records only its agent_system_id; the name (cedarway-optimized-multi-agent-local)
+# lives on the platform. Every name the viewer sees (the local platform's list, a provision job)
+# goes into .agent_system_names.json, so runs keep their names after a system is deleted.
+AGENT_SYSTEM_NAMES_FILE = DATA_DIR / ".agent_system_names.json"
+_agent_system_names_lock = threading.Lock()
+_agent_system_names_lookup = {"at": 0.0}
+AGENT_SYSTEM_NAMES_RETRY_S = 300
+
+
+def _agent_system_id_of(agent_config: Any) -> str | None:
+    """The agent_system_id of a Talkdesk agent config, or of the Talkdesk backend a voice front fronts."""
+    params = agent_config.get("params") if isinstance(agent_config, dict) else None
+    if not isinstance(params, dict):
+        return None
+    sid = params.get("agent_system_id")
+    if not sid and isinstance(params.get("backend"), dict):
+        sid = (params["backend"].get("params") or {}).get("agent_system_id")
+    return sid.strip() if isinstance(sid, str) and sid.strip() and not sid.strip().startswith("<") else None
+
+
+def _run_agent_system_id(run_dir: Path, results: Any) -> str | None:
+    """From results.json, or from run_config.json while the run is still going."""
+    rc = (results or {}).get("run_context") if isinstance(results, dict) else None
+    if isinstance(rc, dict) and isinstance(rc.get("agent_config"), dict):
+        return _agent_system_id_of(rc["agent_config"])
+    cfg = ((_load_json(run_dir / "run_config.json") or {}).get("run_config") or {})
+    return _agent_system_id_of(cfg.get("agent_config")) if isinstance(cfg, dict) else None
+
+
+def _load_agent_system_names() -> dict[str, str]:
+    names = _load_json(AGENT_SYSTEM_NAMES_FILE)
+    return {k: v for k, v in names.items() if isinstance(k, str) and isinstance(v, str) and v} if isinstance(names, dict) else {}
+
+
+def _remember_agent_system_names(pairs: dict[str, Any]) -> None:
+    pairs = {k: v.strip() for k, v in pairs.items() if k and isinstance(v, str) and v.strip()}
+    if not pairs:
+        return
+    with _agent_system_names_lock:
+        names = _load_agent_system_names()
+        if any(names.get(k) != v for k, v in pairs.items()):
+            _write_json(AGENT_SYSTEM_NAMES_FILE, {**names, **pairs})
+
+
+def _agent_system_names(ids: set[str]) -> dict[str, str]:
+    """Known names for these ids; an unknown id asks the local platform (at most every 5 min)."""
+    names = _load_agent_system_names()
+    if ids - names.keys() and time.time() - _agent_system_names_lookup["at"] > AGENT_SYSTEM_NAMES_RETRY_S:
+        _agent_system_names_lookup["at"] = time.time()
+        try:
+            token = LOCAL_AGENT_TOKEN_FILE.read_text().strip()
+        except OSError:
+            token = ""
+        if token:
+            status, body, _ = _local_get(
+                f"{LOCAL_AGENT_API}/multi-agent/manage/agent-systems/summaries?per_page=100", 3, token)
+            if status == 200 and isinstance(body, dict):
+                _remember_agent_system_names({s.get("agent_system_id"): s.get("agent_system_name")
+                                              for s in body.get("items") or [] if isinstance(s, dict)})
+                names = _load_agent_system_names()
+    return names
 
 
 # run detail payloads are costly to build; keep a few, cleared on data changes (_invalidate_index)
@@ -4893,6 +4966,7 @@ def _local_agent_systems(token: str) -> tuple[list[dict[str, Any]], str | None]:
             "status": s.get("status"), "version": version, "updated": s.get("updated_utc"),
             "model": (s.get("model_settings") or {}).get("model"), "mcp_urls": [u.rstrip("/") for u in urls],
         })
+    _remember_agent_system_names({x["id"]: x["name"] for x in systems})
     return systems, None
 
 
@@ -5506,6 +5580,13 @@ def _running_tests() -> int:
     return sum(1 for j in list(_jobs.values()) if j["status"] in _RUNNING)
 
 
+def _job_agent_system(agent: dict[str, Any]) -> dict[str, Any]:
+    sid = _agent_system_id_of(agent)
+    if not sid:
+        return {}
+    return {"agent_system_id": sid, "agent_system_name": _agent_system_names({sid}).get(sid)}
+
+
 def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
     """Queue a test _prepare_test checked (it starts at once when a slot is free); fields go into the job record."""
     if _is_local_platform(t["agent"]):
@@ -5514,7 +5595,7 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
         root, agent = t["root"], t["agent"]
         job = _new_job(
             project=str(root), project_name=root.name, runs_root=str(DATA_DIR), in_archive=True,
-            agent_name=agent["name"], module=agent["module"],
+            agent_name=agent["name"], module=agent["module"], **_job_agent_system(agent),
             source=t["source"], domain=t["domain"], split=t["split"], scenario_ids=t["scenario_ids"],
             user_simulator=t["user_simulator"], speech_complexity=t["speech_complexity"],
             attack_dataset=t.get("attack_dataset"), process_audit=bool(t.get("process_audit")), **fields,
@@ -6932,6 +7013,8 @@ def _td_scan(job: dict[str, Any]) -> None:
     for key, rx in _TD_RESULT_RES.items():
         if (m := rx.search(text)):
             job.setdefault("result", {})[key] = m[1]
+    if job["kind"] == "provision" and (res := job.get("result") or {}).get("agent_system_id"):
+        _remember_agent_system_names({res["agent_system_id"]: res.get("agent_name") or job.get("agent_name")})
     if job["kind"] == "provision" and job["status"] in ("error", "interrupted"):
         errs = re.findall(r"^Error: (.+)$", text, re.M)
         job["error"] = errs[-1][:500] if errs else job.get("error")
