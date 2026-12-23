@@ -5508,6 +5508,48 @@ def api_start_test(body: TestJobBody):
     return {"job": _public_job(_launch_test(_prepare_test(body), owner=owner))}
 
 
+# "Cedarway ×3": one agent, three tests queued together — the stock Cedarway tasks twice and the
+# Cedarway attack dataset once. (domain, split, attack dataset); the attack split is the dataset's default.
+CEDARWAY_X3_DOMAIN = "cedarway_specialty_pharmacy"
+CEDARWAY_X3 = ((None, "base"), (None, "base"), ("cedarway_fixed50", None))
+
+
+class CedarwayX3Body(BaseModel):
+    config_text: str
+    scenario_ids: list[str] = []  # empty = every task; the attack test keeps only the ids its split has
+    process_audit: bool = False
+    owner: str = ""
+
+
+@app.post("/api/test/jobs/cedarway-x3")
+def api_start_cedarway_x3(body: CedarwayX3Body):
+    """Queue the agent on Cedarway three times: twice on the stock tasks (--split base) and once
+    on the cedarway_fixed50 attack dataset. All three are checked before any is queued; they share
+    a batch id so the jobs table can group them."""
+    owner = _owner(body.owner)
+    prepared = []
+    for attack, split in CEDARWAY_X3:
+        ids = body.scenario_ids
+        if attack:
+            agent, _ = _parse_config_text(body.config_text)
+            ds = _attack_dataset(_test_project_root(agent["module"]), attack)
+            split = ds["default_split"] or "base"
+            if ids:
+                have = {s["id"] for s in _attack_scenario_catalog(ds, split)}
+                ids = [i for i in ids if i.strip() in have]
+                if not ids:
+                    raise HTTPException(status_code=400, detail=f"none of the ticked scenarios is in the {attack} attack set")
+        prepared.append(_prepare_test(TestJobBody(
+            config_text=body.config_text, domain=CEDARWAY_X3_DOMAIN, split=split, scenario_ids=ids,
+            attack_dataset=attack, process_audit=body.process_audit, owner=owner)))
+    if len(_queued_tests()) + len(prepared) > MAX_QUEUED_TESTS:
+        raise HTTPException(status_code=409, detail=f"{MAX_QUEUED_TESTS} tests are already waiting — try again later")
+    batch = uuid.uuid4().hex[:8]
+    jobs = [_launch_test(t, owner=owner, batch={"id": batch, "kind": "cedarway_x3", "n": n, "of": len(prepared)})
+            for n, t in enumerate(prepared, 1)]
+    return {"jobs": [_public_job(j) for j in jobs], "batch": batch}
+
+
 @app.get("/api/test/jobs/{job_id}")
 def api_test_job(job_id: str, offset: int = 0):
     job = _get_job(job_id)

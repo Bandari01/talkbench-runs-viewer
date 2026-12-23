@@ -6932,7 +6932,8 @@ function jobRowHTML(j, resumable) {
   <tr class="${testState.selected === j.id ? 'tr-selected' : ''}">
     <td class="nowrap jc-status">${jobStatusHTML(j)}</td>
     <td class="jc-agent" title="${esc(j.module || '')}"><b>${esc(j.agent_name)}</b>${
-      j.owner || j.resume_of || j.cmd?.includes('--resume') ? `<div class="subscore">${[j.owner && `by ${esc(j.owner)}`, (j.resume_of || j.cmd?.includes('--resume')) && 'resume'].filter(Boolean).join(' · ')}</div>` : ''}${
+      j.owner || j.resume_of || j.cmd?.includes('--resume') || j.batch ? `<div class="subscore">${[j.owner && `by ${esc(j.owner)}`, (j.resume_of || j.cmd?.includes('--resume')) && 'resume',
+        j.batch && `<span title="${L('一次启动的三个 Cedarway 测试之一', 'One of three Cedarway tests started together')} (batch ${esc(j.batch.id)})">Cedarway ×3 · ${j.batch.n}/${j.batch.of}</span>`].filter(Boolean).join(' · ')}</div>` : ''}${
       j.scheduled_for ? `<div class="subscore" title="Scheduled for ${esc(fmtLocal(j.scheduled_for))} (${esc(BROWSER_TZ)})">scheduled · ${esc(j.schedule_name)}</div>` : ''}</td>
     <td class="jc-split">${wbrUnderscores(j.domain)} / ${esc(j.split)}<div class="subscore"${ids.length ? ` title="${esc(ids.join(', '))}"` : ''}>${[
       esc(j.source) + (j.project_name && j.project_name !== 'talk-bench' ? ` · ${esc(j.project_name)}` : ''),
@@ -7092,6 +7093,32 @@ async function startTest() {
       res.job.status === 'queued' ? ' — every test slot is busy, it starts when one frees up' : ''}`;
     await refreshJobs(true);
     selectJob(res.job.id);
+  } catch (e) {
+    status.textContent = '⚠ ' + e.message;
+  }
+  setBusy(btn, false);
+}
+
+// Cedarway ×3: the agent on the stock Cedarway tasks twice and the attack set once (POST /api/test/jobs/cedarway-x3).
+// Ticked scenarios carry over only while the picker shows Cedarway; otherwise every task runs.
+async function startCedarwayX3() {
+  const status = document.getElementById('startStatus');
+  const payload = testPayload();
+  if (!payload) { status.textContent = 'The agent.yaml editor is empty.'; return; }
+  if (!payload.owner) { requireOwner(status); return; }
+  const cedarway = 'cedarway_specialty_pharmacy';
+  const onCedarway = payload.source === 'talk_bench' && payload.domain === cedarway;
+  const audit = (currentProject()?.process_audit_domains || []).includes(cedarway) && document.getElementById('sAudit')?.value === '1';
+  const btn = document.getElementById('startX3Btn');
+  setBusy(btn, true);
+  status.textContent = 'starting 3 Cedarway tests…';
+  try {
+    const res = await postJSON('/api/test/jobs/cedarway-x3', { config_text: payload.config_text, owner: payload.owner,
+      scenario_ids: onCedarway ? payload.scenario_ids : [], process_audit: audit });
+    const queued = res.jobs.filter(j => j.status === 'queued').length;
+    status.textContent = `${res.jobs[0].agent_name}: Cedarway ×2 + Cedarway attack ×1 started${queued ? ` — ${queued} waiting for a free test slot` : ''}`;
+    await refreshJobs(true);
+    selectJob(res.jobs[0].id);
   } catch (e) {
     status.textContent = '⚠ ' + e.message;
   }
@@ -7374,6 +7401,7 @@ async function renderTest(params) {
     <div class="llm-sum" id="llmSummary" hidden aria-live="polite"></div>
     <div class="actions-row">
       <button class="btn primary" type="button" id="startTestBtn"${project ? '' : ' disabled'}>${ICONS.play}Start test</button>
+      <button class="btn" type="button" id="startX3Btn"${project ? '' : ' disabled'} title="${L('同一个 agent 同时跑三次：Cedarway 原始任务 ×2 + Cedarway 攻击集 (cedarway_fixed50) ×1，忽略上面的 Source / Task set / Domain / Split', 'Run this agent three times at once: stock Cedarway tasks ×2 + the Cedarway attack set (cedarway_fixed50) ×1; ignores Source / Task set / Domain / Split above')}">${ICONS.play}Cedarway ×3</button>
       <button class="btn" type="button" id="schedToggle"${project ? '' : ' disabled'} title="Run this test on a schedule instead">${ICONS.clock}Schedule…</button>
       <span class="muted" id="startStatus" style="font-size:12.5px" aria-live="polite"></span>
     </div>
@@ -7506,6 +7534,7 @@ async function renderTest(params) {
   document.getElementById('scenAll').addEventListener('click', () => { shownScenarios().forEach(s => testState.picked.add(s.id)); renderScenarioList(); });
   document.getElementById('scenNone').addEventListener('click', () => { testState.picked = new Set(); renderScenarioList(); });
   document.getElementById('startTestBtn').addEventListener('click', startTest);
+  document.getElementById('startX3Btn').addEventListener('click', startCedarwayX3);
 
   document.getElementById('schedToggle').addEventListener('click', () => document.getElementById('schedForm').hidden ? openSchedForm() : closeSchedForm());
   const schedForm = document.getElementById('schedForm');
