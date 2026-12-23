@@ -4400,15 +4400,9 @@ def _extra_test_repos() -> list[Path]:
 
 
 def _agent_modules(spec: str | dict[str, Any] | None) -> list[str]:
-    """The modules an agent config loads: agent.module plus a delegating agent's params.backend.module
-    (GPT-Live client delegation drives a TextAgent such as talkdesk_agent's)."""
-    if isinstance(spec, str):
-        return [spec] if spec else []
-    if not isinstance(spec, dict):
-        return []
-    backend = (spec.get("params") or {}).get("backend")
-    mods = [spec.get("module"), backend.get("module") if isinstance(backend, dict) else None]
-    return [m for m in mods if isinstance(m, str) and m]
+    """The agent module of a module string or an agent config, as a list (empty when there is none)."""
+    module = spec.get("module") if isinstance(spec, dict) else spec
+    return [module] if isinstance(module, str) and module else []
 
 
 def _repo_has_module(repo: Path, module: str) -> bool:
@@ -4436,10 +4430,9 @@ def _check_agent_modules(agent: dict[str, Any], root: Path) -> None:
 
 
 def _test_project_root(spec: str | dict[str, Any] | None = None) -> Path:
-    """The checkout a test runs in. The repo is the main one unless it lacks one of the agent's
-    modules and a VIEWER_EXTRA_TEST_REPOS checkout has them all; inside it, the project whose
-    workspace provides one of the modules' top-level packages, talk-bench-talkdesk first (its venv
-    also has talk-bench's), else talk-bench."""
+    """The checkout a test runs in. The repo is the main one unless it lacks the agent module and a
+    VIEWER_EXTRA_TEST_REPOS checkout has it; inside it, the project whose workspace provides the
+    module's top-level package (talk-bench-talkdesk for talkdesk_agent.*), else talk-bench."""
     repo = _test_repo()
     mods = _agent_modules(spec)
     if mods and not all(_repo_has_module(repo, m) for m in mods):
@@ -4735,23 +4728,12 @@ _local_token_lock = threading.Lock()
 _local_status_cache: dict[str, Any] = {}
 
 
-def _talkdesk_part(agent: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The talkdesk_agent config inside an agent config: the agent itself, or the params.backend
-    a delegating front end (GPT-Live client delegation) drives."""
-    if not isinstance(agent, dict):
-        return None
-    backend = (agent.get("params") or {}).get("backend")
-    for part in (agent, backend):
-        if isinstance(part, dict) and str(part.get("module") or "").startswith("talkdesk_agent."):
-            return part
-    return None
-
-
 def _is_local_platform(agent: dict[str, Any] | None) -> bool:
-    """A talkdesk_agent config (or a front end delegating to one) whose REST base is on this Mac."""
-    part = _talkdesk_part(agent)
-    url = str(((part or {}).get("params") or {}).get("api_base_url") or "")
-    return part is not None and (urlsplit(url).hostname or "") in _LOCAL_HOSTS
+    """A talkdesk_agent config whose REST base is on this Mac."""
+    if not isinstance(agent, dict) or not str(agent.get("module") or "").startswith("talkdesk_agent."):
+        return False
+    url = str((agent.get("params") or {}).get("api_base_url") or "")
+    return (urlsplit(url).hostname or "") in _LOCAL_HOSTS
 
 
 def _jwt_claims(token: str) -> dict[str, Any]:
@@ -4855,7 +4837,7 @@ def _local_project_config(agent: dict[str, Any] | None) -> str | None:
 
 
 def _check_local_platform_up(agent: dict[str, Any]) -> None:
-    api = str(((_talkdesk_part(agent) or {}).get("params") or {}).get("api_base_url") or LOCAL_AGENT_API).rstrip("/")
+    api = str((agent.get("params") or {}).get("api_base_url") or LOCAL_AGENT_API).rstrip("/")
     status, _, _ = _local_get(f"{api}/q/health", 5)
     if status not in (200, 503):
         raise HTTPException(status_code=409, detail=(
@@ -5043,7 +5025,7 @@ _OPENAI_URL_VARS = ("OPENAI_BASE_URL", "OPENAI_API_BASE")  # the order OpenAIRea
 
 
 # agents that open their websocket at OPENAI_BASE_URL and take params.base_url (Realtime, GPT-Live)
-_OPENAI_WS_MODULES = ("voice_agent.openai_realtime.", "voice_agent.openai_live.", "voice_agent.gpt_live.")
+_OPENAI_WS_MODULES = ("voice_agent.openai_realtime.", "voice_agent.openai_live.")
 
 
 def _realtime_base_url(agent: dict[str, Any] | None, root: Path) -> str | None:
@@ -5798,13 +5780,10 @@ def api_resume_test(job_id: str, body: OwnerBody | None = None):
     run_dir = parent.get("run_dir")
     if not run_dir or not (Path(run_dir) / "run_config.json").is_file():
         raise HTTPException(status_code=409, detail="this test left no resumable run directory")
-    # the checkout the test ran in (the job keeps only agent.module, not a delegating agent's backend)
-    root = Path(parent["project"]) if parent.get("project") and Path(parent["project"]).is_dir() else None
-    if root is None:
-        try:
-            root = _test_project_root(parent.get("module"))
-        except HTTPException:
-            root = Path(parent["project"])
+    try:
+        root = _test_project_root(parent.get("module"))
+    except HTTPException:
+        root = Path(parent["project"])
     config = _job_dir(parent["id"]) / "agent.yaml"
     job = _launch_resume(
         run_dir, root, parent.get("user_simulator") or "talk_bench",
