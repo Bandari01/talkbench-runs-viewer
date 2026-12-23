@@ -3928,6 +3928,8 @@ def _scan_domains(root: Path) -> dict[str, dict[str, list[dict[str, Any]]]]:
 _ID_RE = re.compile(r"^[\w.\-\[\]:|]+$")
 MAX_SCENARIO_ID_LEN = 300
 MAX_SCENARIO_IDS = 2000
+# the most tasks one test runs at once (agents_max_supported_concurrency, passed as --max-concurrency)
+MAX_TEST_CONCURRENCY = 8
 
 
 def _scenario_catalog(root: Path, source: str, domain: str, split: str) -> list[dict[str, Any]]:
@@ -4584,6 +4586,8 @@ def _normalize_agent(raw: Any) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="agents_max_supported_concurrency must be an integer")
         if conc < 1:
             raise HTTPException(status_code=400, detail="agents_max_supported_concurrency must be at least 1")
+        if conc > MAX_TEST_CONCURRENCY:
+            raise HTTPException(status_code=400, detail=f"agents_max_supported_concurrency must be at most {MAX_TEST_CONCURRENCY}")
         agent["agents_max_supported_concurrency"] = conc
     if isinstance(raw.get("cost"), dict):
         agent["cost"] = raw["cost"]
@@ -5576,6 +5580,13 @@ def _prepare_test(body: TestJobBody) -> dict[str, Any]:
     }
 
 
+def _concurrency_args(agent: dict[str, Any] | None) -> list[str]:
+    """--max-concurrency from the agent's agents_max_supported_concurrency. talk-bench only lowers
+    its own default (3) to that cap, so without the flag a cap above 3 would still run 3 at a time."""
+    conc = agent.get("agents_max_supported_concurrency") if isinstance(agent, dict) else None
+    return ["--max-concurrency", str(conc)] if isinstance(conc, int) and conc >= 1 else []
+
+
 def _running_tests() -> int:
     return sum(1 for j in list(_jobs.values()) if j["status"] in _RUNNING)
 
@@ -5616,6 +5627,7 @@ def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
             cmd += ["--scenario-ids", ",".join(t["scenario_ids"])]
         if t["speech_complexity"]:
             cmd += ["--speech-complexity", t["speech_complexity"]]
+        cmd += _concurrency_args(agent)
         local_config = _local_project_config(agent) if t["user_simulator"] == "talk_bench" else None
         ds = _attack_dataset(root, t["attack_dataset"]) if t.get("attack_dataset") else None
         args, env = _write_test_project_config(d, root, ds, bool(t.get("process_audit")), local_config)
@@ -5836,7 +5848,7 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
         _job_dir(job["id"]).mkdir(parents=True, exist_ok=True)
         if config_text:
             (_job_dir(job["id"]) / "agent.yaml").write_text(config_text)
-        cmd = [*launcher, "run", "--resume", run_dir]
+        cmd = [*launcher, "run", "--resume", run_dir, *_concurrency_args(agent)]
         if attack or audit:
             args, env = _write_test_project_config(
                 _job_dir(job["id"]), root, _attack_dataset(root, attack) if attack else None, audit,
