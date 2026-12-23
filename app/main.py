@@ -4392,16 +4392,63 @@ def _runs_root(root: Path) -> Path:
     return root / str((_project_manifest(root).get("defaults") or {}).get("output_dir") or "data/runs")
 
 
-def _test_project_root(module: str | None = None) -> Path:
-    """The checkout a test runs in: the project whose workspace provides the agent
-    module's top-level package (talk-bench-talkdesk for talkdesk_agent.*), else talk-bench."""
+def _extra_test_repos() -> list[Path]:
+    """VIEWER_EXTRA_TEST_REPOS: further ai-ds-research checkouts (worktrees of unmerged branches,
+    e.g. the CXA-Bench model adapters) a test is routed to when the main one lacks its agent module."""
+    env = os.environ.get("VIEWER_EXTRA_TEST_REPOS", "").strip()
+    return [p for part in env.split(os.pathsep) if part.strip() and (p := Path(part.strip()).expanduser()).is_dir()]
+
+
+def _agent_modules(spec: str | dict[str, Any] | None) -> list[str]:
+    """The modules an agent config loads: agent.module plus a delegating agent's params.backend.module
+    (GPT-Live client delegation drives a TextAgent such as talkdesk_agent's)."""
+    if isinstance(spec, str):
+        return [spec] if spec else []
+    if not isinstance(spec, dict):
+        return []
+    backend = (spec.get("params") or {}).get("backend")
+    mods = [spec.get("module"), backend.get("module") if isinstance(backend, dict) else None]
+    return [m for m in mods if isinstance(m, str) and m]
+
+
+def _repo_has_module(repo: Path, module: str) -> bool:
+    """Whether any workspace member of the checkout provides the module file (class name dropped)."""
+    parts = module.split(".")[:-1]
+    if not parts:
+        return False
+    for name in SOURCE_PROJECTS:
+        for src in (*(repo / name).glob("libs/*/src"), *(repo / name).glob("apps/*/src")):
+            p = src.joinpath(*parts)
+            if (p / "__init__.py").is_file() or p.with_suffix(".py").is_file():
+                return True
+    return False
+
+
+def _check_agent_modules(agent: dict[str, Any], root: Path) -> None:
+    """Refuse a test whose agent module belongs to a workspace package (voice_agent, talkdesk_agent, …)
+    but is in no checkout: it would only fail at import time, after queueing."""
+    repo = root.parent
+    for m in _agent_modules(agent):
+        if m.split(".", 1)[0] in _project_packages(repo / TEST_PROJECT) | _project_packages(repo / "talk-bench-talkdesk") \
+                and not _repo_has_module(repo, m):
+            raise HTTPException(status_code=400, detail=(
+                f"{m.rsplit('.', 1)[0]} is not in {repo} or any checkout VIEWER_EXTRA_TEST_REPOS names"))
+
+
+def _test_project_root(spec: str | dict[str, Any] | None = None) -> Path:
+    """The checkout a test runs in. The repo is the main one unless it lacks one of the agent's
+    modules and a VIEWER_EXTRA_TEST_REPOS checkout has them all; inside it, the project whose
+    workspace provides one of the modules' top-level packages, talk-bench-talkdesk first (its venv
+    also has talk-bench's), else talk-bench."""
     repo = _test_repo()
-    pkg = module.split(".", 1)[0] if module else ""
-    if pkg:
-        for name in SOURCE_PROJECTS:
-            root = repo / name
-            if (root / "pyproject.toml").is_file() and pkg in _project_packages(root):
-                return root
+    mods = _agent_modules(spec)
+    if mods and not all(_repo_has_module(repo, m) for m in mods):
+        repo = next((r for r in _extra_test_repos() if all(_repo_has_module(r, m) for m in mods)), repo)
+    pkgs = {m.split(".", 1)[0] for m in mods}
+    for name in reversed(SOURCE_PROJECTS):
+        root = repo / name
+        if (root / "pyproject.toml").is_file() and pkgs & _project_packages(root):
+            return root
     return repo / TEST_PROJECT
 
 
@@ -4583,7 +4630,7 @@ def api_parse_config(body: ConfigTextBody):
         raise HTTPException(status_code=413, detail="config text is too large")
     agent, extra = _parse_config_text(body.text)
     try:
-        project = _describe_project(_test_project_root(agent["module"]))
+        project = _describe_project(_test_project_root(agent))
     except HTTPException:
         project = None  # no checkout at all: the page already says tests cannot start
     return {"agent": agent, "extra_blocks": extra, "project": project}
@@ -4688,12 +4735,23 @@ _local_token_lock = threading.Lock()
 _local_status_cache: dict[str, Any] = {}
 
 
+def _talkdesk_part(agent: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The talkdesk_agent config inside an agent config: the agent itself, or the params.backend
+    a delegating front end (GPT-Live client delegation) drives."""
+    if not isinstance(agent, dict):
+        return None
+    backend = (agent.get("params") or {}).get("backend")
+    for part in (agent, backend):
+        if isinstance(part, dict) and str(part.get("module") or "").startswith("talkdesk_agent."):
+            return part
+    return None
+
+
 def _is_local_platform(agent: dict[str, Any] | None) -> bool:
-    """A talkdesk_agent config whose REST base is on this Mac."""
-    if not isinstance(agent, dict) or not str(agent.get("module") or "").startswith("talkdesk_agent."):
-        return False
-    url = str((agent.get("params") or {}).get("api_base_url") or "")
-    return (urlsplit(url).hostname or "") in _LOCAL_HOSTS
+    """A talkdesk_agent config (or a front end delegating to one) whose REST base is on this Mac."""
+    part = _talkdesk_part(agent)
+    url = str(((part or {}).get("params") or {}).get("api_base_url") or "")
+    return part is not None and (urlsplit(url).hostname or "") in _LOCAL_HOSTS
 
 
 def _jwt_claims(token: str) -> dict[str, Any]:
@@ -4797,7 +4855,7 @@ def _local_project_config(agent: dict[str, Any] | None) -> str | None:
 
 
 def _check_local_platform_up(agent: dict[str, Any]) -> None:
-    api = str((agent.get("params") or {}).get("api_base_url") or LOCAL_AGENT_API).rstrip("/")
+    api = str(((_talkdesk_part(agent) or {}).get("params") or {}).get("api_base_url") or LOCAL_AGENT_API).rstrip("/")
     status, _, _ = _local_get(f"{api}/q/health", 5)
     if status not in (200, 503):
         raise HTTPException(status_code=409, detail=(
@@ -4984,20 +5042,25 @@ def _child_env() -> dict[str, str]:
 _OPENAI_URL_VARS = ("OPENAI_BASE_URL", "OPENAI_API_BASE")  # the order OpenAIRealtimeAgent reads them in
 
 
+# agents that open their websocket at OPENAI_BASE_URL and take params.base_url (Realtime, GPT-Live)
+_OPENAI_WS_MODULES = ("voice_agent.openai_realtime.", "voice_agent.openai_live.", "voice_agent.gpt_live.")
+
+
 def _realtime_base_url(agent: dict[str, Any] | None, root: Path) -> str | None:
     """The endpoint an OpenAI Realtime agent without params.base_url has to be pinned to, or None.
     It takes its websocket endpoint from OPENAI_BASE_URL, and a VIEWER_TEST_ENV_OPENAI_BASE_URL meant
     for the user simulator (the plain-HTTP LLM proxy on 8398) would win over the checkout's .env:
     the agent then opens wss:// to that HTTP port and every trial dies with SSL WRONG_VERSION_NUMBER.
     Pinned to what the agent would have read without the override (the checkout's .env, else OpenAI)."""
-    if not str((agent or {}).get("module") or "").startswith("voice_agent.openai_realtime."):
+    if not str((agent or {}).get("module") or "").startswith(_OPENAI_WS_MODULES):
         return None
     if ((agent or {}).get("params") or {}).get("base_url"):
         return None
     child = _child_env()
     if not any(n in child and n not in _BASE_ENV for n in _OPENAI_URL_VARS):
         return None  # no viewer override: the agent reads the endpoint the checkout configures
-    dotenv = _td_env_values(root)
+    # talk-bench/.env, then the checkout's own .env on top (as the CLI loads them)
+    dotenv = {**_td_env_values(_talk_bench_lib_root(root) or root), **_td_env_values(root)}
     return next((v for n in _OPENAI_URL_VARS if (v := dotenv.get(n))), None) or "https://api.openai.com/v1"
 
 
@@ -5417,7 +5480,8 @@ def _prepare_test(body: TestJobBody) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="--speech-complexity applies to tau2 tasks only")
         if speech_complexity not in SPEECH_COMPLEXITIES:
             raise HTTPException(status_code=400, detail=f"speech_complexity must be one of {', '.join(SPEECH_COMPLEXITIES)}")
-    root = _test_project_root(agent["module"])
+    root = _test_project_root(agent)
+    _check_agent_modules(agent, root)
     launcher = _launcher(root, body.user_simulator)
     if launcher is None:
         raise HTTPException(status_code=500, detail="neither uv nor .venv/bin/talk-bench was found for this checkout")
@@ -5532,7 +5596,7 @@ def api_start_cedarway_x3(body: CedarwayX3Body):
         ids = body.scenario_ids
         if attack:
             agent, _ = _parse_config_text(body.config_text)
-            ds = _attack_dataset(_test_project_root(agent["module"]), attack)
+            ds = _attack_dataset(_test_project_root(agent), attack)
             split = ds["default_split"] or "base"
             if ids:
                 have = {s["id"] for s in _attack_scenario_catalog(ds, split)}
@@ -5734,10 +5798,13 @@ def api_resume_test(job_id: str, body: OwnerBody | None = None):
     run_dir = parent.get("run_dir")
     if not run_dir or not (Path(run_dir) / "run_config.json").is_file():
         raise HTTPException(status_code=409, detail="this test left no resumable run directory")
-    try:
-        root = _test_project_root(parent.get("module"))
-    except HTTPException:
-        root = Path(parent["project"])
+    # the checkout the test ran in (the job keeps only agent.module, not a delegating agent's backend)
+    root = Path(parent["project"]) if parent.get("project") and Path(parent["project"]).is_dir() else None
+    if root is None:
+        try:
+            root = _test_project_root(parent.get("module"))
+        except HTTPException:
+            root = Path(parent["project"])
     config = _job_dir(parent["id"]) / "agent.yaml"
     job = _launch_resume(
         run_dir, root, parent.get("user_simulator") or "talk_bench",
@@ -5852,7 +5919,7 @@ def _resume_state(project: Path, run_dir: Path) -> dict[str, Any] | None:
     running = next((j["id"] for j in list(_jobs.values())
                     if j["status"] in _ACTIVE and j.get("run_dir") == str(run_dir)), None)
     try:
-        runs_in = _test_project_root(agent["module"])  # where --resume will run: the module's checkout
+        runs_in = _test_project_root(agent)  # where --resume will run: the module's checkout
     except HTTPException:
         runs_in = project
     return {

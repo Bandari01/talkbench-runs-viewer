@@ -959,7 +959,12 @@
   .seg button { border: 0; background: none; padding: 5px 12px; border-radius: 7px; font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer; white-space: nowrap; transition: background-color var(--dur-2), color var(--dur-2), box-shadow var(--dur-2); }
   .seg button:hover { color: var(--fg); }
   .seg button.active { background: var(--surface); color: var(--fg); font-weight: 600; box-shadow: var(--shadow); }
-  .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(170px, (100% - 40px) / 5), 1fr)); gap: 10px; }  /* at most 5 a row: Gemini Live + the four Talkdesk presets */
+  .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(170px, (100% - 30px) / 4), 1fr)); gap: 10px; }  /* at most 4 a row */
+  .preset .p-sub { margin: 2px 0 0 22px; font-size: 12px; line-height: 16px; color: var(--muted); font-family: var(--mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+  .preset-more { display: flex; justify-content: center; margin-top: 6px; }
+  .preset-more .more-chev { align-items: center; gap: 6px; font: inherit; font-size: 12.5px; color: var(--muted); }
+  .preset-more .more-chev svg { width: 16px; height: 16px; }
+  .preset-grid.more { margin-top: 4px; }
   .preset { text-align: left; border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; background: var(--surface); cursor: pointer; font: inherit; color: var(--fg); box-shadow: var(--shadow); transition: background-color var(--dur-1), border-color var(--dur-1), box-shadow var(--dur-1); }
   .preset { display: flex; flex-direction: column; justify-content: flex-start; }  /* a button centres its content: top-align, so titles in one row line up */
   .preset:hover { background: var(--surface-2); }
@@ -5823,7 +5828,7 @@ const TALKDESK_PLATFORMS = {
   local: { label: 'Local', local: true, api: 'http://localhost:8080', ws: 'ws://localhost:8080' },
 };
 
-function talkdeskPresets(plat) {
+function talkdeskPresets(plat, mainVoice = false) {
   const P = TALKDESK_PLATFORMS[plat];
   const auth = P.local ? `    # auth: the local platform checks its own JWT, not an OAuth client. The viewer passes
     # ~/.ai-agent-system-local-jwt/token.jwt as TALKDESK_BEARER_TOKEN_FILE (and signs a new one
@@ -5841,7 +5846,8 @@ function talkdeskPresets(plat) {
   const mcpUrl = P.local ? 'http://localhost:3030' : 'https://<your-tunnel>.ngrok-free.dev';
   const sysHint = P.local ? 'agent_system_id of an agent system on the local platform' : `agent_system_id of your ${P.label} agent`;
   return [
-    { id: `talkdesk-${plat}`, label: `Talkdesk Autopilot · ${P.label} (voice)`, modality: 'voice', module: 'talkdesk_agent.agent.TalkdeskAgent',
+    { id: `talkdesk-${plat}`, label: mainVoice ? 'Talkdesk Agent' : `Talkdesk Autopilot · ${P.label} (voice)`,
+      sub: mainVoice ? `${P.label} platform · voice` : '', main: mainVoice, modality: 'voice', module: 'talkdesk_agent.agent.TalkdeskAgent',
       yaml: `# Talkdesk Autopilot on ${where}. talkdesk_agent lives in the talk-bench-talkdesk workspace, so this
 # test runs there. Needs the MCP tool server, started from talk-bench-talkdesk/:
 ${mcpStart}
@@ -5893,8 +5899,31 @@ ${auth}` },
   ];
 }
 
-const AGENT_PRESETS = [  // Gemini Live, then the Talkdesk presets (QA, STG, Local)
-  { id: 'gemini-live', label: 'Gemini Live', modality: 'voice', module: 'voice_agent.gemini_live.GeminiLiveAgent',
+// main: shown as a card; the rest sit under "More agents" (opened when one of them is picked).
+// The CXA-Bench adapters (GPT-Live, Nova Sonic) are not on main yet: the server runs them in the
+// checkout VIEWER_EXTRA_TEST_REPOS names that has their module (see _test_project_root).
+const AGENT_PRESETS = [
+  ...talkdeskPresets('local', true).filter(p => p.main),
+  { id: 'elevenlabs', label: 'ElevenLabs Agent', sub: 'voice', main: true, modality: 'voice', module: 'voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent',
+    yaml: `agent:
+  name: elevenlabs-agent
+  module: voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent
+  agents_max_supported_concurrency: 1
+  # Tools served by an MCP server instead of client / workspace tools:
+  # mcp:
+  #   server_url: "https://<your-tunnel>.ngrok-free.dev"
+  #   identity_transport:
+  #     type: dynamic_variable_header
+  #     variable_name: secret__talk_bench_conversation_id
+  params:
+    agent_id: "<agent_id of your ElevenLabs agent>"
+    language: en
+    connect_timeout_s: 30.0
+    requires_auth: true
+    tool_source: client              # client | workspace | mcp
+    inject_policy_as_system_prompt: false
+` },
+  { id: 'gemini-live', label: 'Gemini Live', sub: 'gemini-3.8-live · Vertex AI', main: true, modality: 'voice', module: 'voice_agent.gemini_live.GeminiLiveAgent',
     yaml: `agent:
   name: gemini-live
   module: voice_agent.gemini_live.GeminiLiveAgent
@@ -5909,10 +5938,89 @@ const AGENT_PRESETS = [  // Gemini Live, then the Talkdesk presets (QA, STG, Loc
     tool_behavior: blocking
     append_tool_grounding_hints: false
 ` },
+  { id: 'openai-realtime-2-1', label: 'GPT-Realtime-2.1', sub: 'gpt-realtime-2.1 · reasoning low', main: true, modality: 'voice', module: 'voice_agent.openai_realtime.OpenAIRealtimeAgent',
+    yaml: `# OpenAI Realtime, gpt-realtime-2.1 (the Azure deployment of that name; the endpoint is the
+# checkout's OPENAI_BASE_URL). reasoning_effort low and high scored within run-to-run noise on Cedarway.
+agent:
+  name: openai-realtime-2-1
+  module: voice_agent.openai_realtime.OpenAIRealtimeAgent
+  agents_max_supported_concurrency: 3
+  params:
+    model: gpt-realtime-2.1
+    voice: marin
+    greeting_text: "Hello, thanks for calling. How can I help?"
+    turn_detection:
+      type: server_vad
+      threshold: 0.5
+      prefix_padding_ms: 300
+      silence_duration_ms: 500
+      create_response: true
+      interrupt_response: true
+    reasoning_effort: low            # minimal | low | medium | high | xhigh
+` },
+  { id: 'gpt-live-astra', label: 'GPT-Live 1.2 + Astra', sub: 'gpt-live-1.2 → gpt-6-astra', main: true, modality: 'voice', module: 'voice_agent.openai_live.OpenAILiveAgent',
+    yaml: `# OpenAI GPT-Live: gpt-live-1.2 talks to the caller and delegates the work (tools included) to a
+# Responses back end, gpt-6-astra. Endpoint: the checkout's OPENAI_BASE_URL + /live/sessions (Azure).
+# The adapter is on the CXA-Bench branch: the test runs in that checkout (VIEWER_EXTRA_TEST_REPOS).
+agent:
+  name: gpt-live-1-2-astra
+  module: voice_agent.openai_live.OpenAILiveAgent
+  agents_max_supported_concurrency: 2   # three parallel sessions drew HTTP 408 bursts from Azure
+  params:
+    model: gpt-live-1.2
+    backend_model: gpt-6-astra
+    voice: marin
+    greeting_text: "Hello, thanks for calling. How can I help?"
+    sample_rate: 16000
+` },
+  { id: 'gpt-live-talkdesk', label: 'GPT-Live 1.2 + Talkdesk Agent', sub: 'gpt-live-1.2 → local Talkdesk Agent', main: true, modality: 'voice', module: 'voice_agent.gpt_live.GptLiveClientDelegationAgent',
+    yaml: `# GPT-Live gpt-live-1.2 talks to the caller and hands each turn to a Talkdesk Agent on the local AI
+# Agent Platform (text channel). Needs ai-agent-system on localhost:8080 and the Cedarway MCP server on
+# :3031 (as on the EC2 host); agent_system_id is a Cedarway agent system on that platform.
+# The adapter is on a CXA-Bench branch: the test runs in that checkout (VIEWER_EXTRA_TEST_REPOS).
+agent:
+  name: gpt-live-1-2-talkdesk-local
+  module: voice_agent.gpt_live.GptLiveClientDelegationAgent
+  agents_max_supported_concurrency: 1   # the local platform throttles under parallel calls
+  mcp:
+    server_url: "http://localhost:3031"
+    identity_transport:
+      type: platform_interaction_id
+  params:
+    model: gpt-live-1.2
+    voice: marin
+    sample_rate: 16000
+    transcript_settle_ms: 500
+    backend:
+      module: talkdesk_agent.text_agent.TalkdeskTextAgent
+      params:
+        agent_system_id: "<agent_system_id of a Cedarway agent system on the local platform>"
+        account_id: "${LOCAL_ACCOUNT_ID}"
+        api_base_url: "http://localhost:8080"
+        ws_base_url: "ws://localhost:8080"
+        connect_timeout_s: 30.0
+        is_draft: true
+        caller_id: "123456789"
+` },
+  { id: 'nova-2-sonic', label: 'Nova 2 Sonic', sub: 'amazon.nova-2-sonic-v1:0 · Bedrock', main: true, modality: 'voice', module: 'voice_agent.nova_sonic.NovaSonicAgent',
+    yaml: `# Amazon Nova 2 Sonic over Bedrock's bidirectional stream; AWS credentials from the host (instance
+# role on EC2, AWS_PROFILE on a Mac). The stream is renewed before Bedrock's 8-minute cap.
+# The adapter is on the CXA-Bench branch: the test runs in that checkout (VIEWER_EXTRA_TEST_REPOS).
+agent:
+  name: nova-2-sonic
+  module: voice_agent.nova_sonic.NovaSonicAgent
+  agents_max_supported_concurrency: 3
+  params:
+    model: amazon.nova-2-sonic-v1:0
+    voice: matthew
+    greeting_text: "Hello, thanks for calling. How can I help?"
+    endpointing_sensitivity: MEDIUM
+    sample_rate: 16000
+` },
   ...talkdeskPresets('qa'),
   ...talkdeskPresets('stg'),
-  ...talkdeskPresets('local'),
-  { id: 'openai-realtime', label: 'OpenAI Realtime', modality: 'voice', module: 'voice_agent.openai_realtime.OpenAIRealtimeAgent',
+  ...talkdeskPresets('local').filter(p => p.modality === 'text'),
+  { id: 'openai-realtime', label: 'GPT-Realtime-2', modality: 'voice', module: 'voice_agent.openai_realtime.OpenAIRealtimeAgent',
     yaml: `agent:
   name: openai-realtime
   module: voice_agent.openai_realtime.OpenAIRealtimeAgent
@@ -5947,26 +6055,7 @@ agent:
     greeting: "Hello, how can I help you?"
     end_of_turn_silence_ms: 1500
 ` },
-  { id: 'elevenlabs', label: 'ElevenLabs agent (voice)', modality: 'voice', module: 'voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent',
-    yaml: `agent:
-  name: elevenlabs-agent
-  module: voice_agent.elevenlabs_sdk.ElevenLabsSdkAgent
-  agents_max_supported_concurrency: 1
-  # Tools served by an MCP server instead of client / workspace tools:
-  # mcp:
-  #   server_url: "https://<your-tunnel>.ngrok-free.dev"
-  #   identity_transport:
-  #     type: dynamic_variable_header
-  #     variable_name: secret__talk_bench_conversation_id
-  params:
-    agent_id: "<agent_id of your ElevenLabs agent>"
-    language: en
-    connect_timeout_s: 30.0
-    requires_auth: true
-    tool_source: client              # client | workspace | mcp
-    inject_policy_as_system_prompt: false
-` },
-  { id: 'elevenlabs-text', label: 'ElevenLabs agent (text)', modality: 'text', module: 'voice_agent.elevenlabs_sdk.ElevenLabsSdkTextAgent',
+  { id: 'elevenlabs-text', label: 'ElevenLabs Agent (text)', modality: 'text', module: 'voice_agent.elevenlabs_sdk.ElevenLabsSdkTextAgent',
     yaml: `agent:
   name: elevenlabs-text-agent
   module: voice_agent.elevenlabs_sdk.ElevenLabsSdkTextAgent
@@ -5993,6 +6082,7 @@ const testState = {
   options: null,       // /api/test/options payload
   tab: 'presets',      // presets | import | archived
   preset: null,        // id of the preset the editor was last filled from
+  morePresets: null,   // "More agents" unfolded; null = only while one of them is the active preset
   showYaml: false,     // the agent.yaml editor is expanded (collapsed by default, for every agent)
   parsed: null,        // agent block of the editor's YAML, as the server parsed it
   project: null,       // the checkout the server routes that module to (parse_config's `project`)
@@ -6116,6 +6206,9 @@ const COMPACT_AGENTS = [  // matched by the agent module's prefix
   { kind: 'elevenlabs', prefix: 'voice_agent.elevenlabs_sdk.', fields: ['agent_id'] },
   { kind: 'gemini', prefix: 'voice_agent.gemini_live.', fields: [] },
   { kind: 'openai', prefix: 'voice_agent.openai_realtime.', fields: [] },
+  { kind: 'openai', prefix: 'voice_agent.openai_live.', fields: [] },
+  { kind: 'openai', prefix: 'voice_agent.gpt_live.', fields: [] },
+  { kind: 'nova', prefix: 'voice_agent.nova_sonic.', fields: [] },
 ];
 // a Talkdesk agent whose api_base_url is on this Mac: the local AI Agent Platform. Its agent system
 // is picked from the ones that platform holds, and a status block shows what the test needs there
@@ -6820,10 +6913,16 @@ function renderAgentSource() {
   const box = document.getElementById('agentSource');
   document.querySelectorAll('#agentTabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === testState.tab));
   if (testState.tab === 'presets') {
-    box.innerHTML = `<div class="preset-grid">${AGENT_PRESETS.map(p => `
+    const card = p => `
       <button type="button" class="preset${testState.preset === p.id ? ' active' : ''}" data-preset="${p.id}" title="${esc(p.module)}">
         <div class="p-name">${p.modality === 'voice' ? ICONS.mic : p.modality === 'text' ? ICONS.chat : ICONS.bot}${esc(p.label)}</div>
-      </button>`).join('')}</div>`;
+        ${p.sub ? `<div class="p-sub">${esc(p.sub)}</div>` : ''}
+      </button>`;
+    const more = AGENT_PRESETS.filter(p => !p.main);
+    const open = testState.morePresets ?? more.some(p => p.id === testState.preset);
+    box.innerHTML = `<div class="preset-grid">${AGENT_PRESETS.filter(p => p.main).map(card).join('')}</div>
+      <div class="preset-more"><button type="button" class="more-chev${open ? ' open' : ''}" data-more-presets aria-expanded="${open}">${ICONS.chevron}<span>${open ? 'Fewer agents' : `More agents (${more.length})`}</span></button></div>
+      ${open ? `<div class="preset-grid more">${more.map(card).join('')}</div>` : ''}`;
   } else if (testState.tab === 'import') {
     box.innerHTML = `
       <div class="actions-row" style="margin-top:0">
@@ -7354,7 +7453,7 @@ async function renderTest(params) {
   }
   if (seq !== routeSeq) return;
   Object.assign(testState, {
-    options: opts, selected: null, parsed: null, project: null, preset: null, showYaml: false, jobsJSON: '',
+    options: opts, selected: null, parsed: null, project: null, preset: null, morePresets: null, showYaml: false, jobsJSON: '',
     showAllJobs: false, catalog: [], catalogKey: '', picked: new Set(), editingSchedule: null, resumable: [],
   });
   const project = opts.project || null;
@@ -7450,6 +7549,11 @@ async function renderTest(params) {
     if (tab) { testState.tab = tab.dataset.tab; renderAgentSource(); return; }
     const preset = e.target.closest('.preset');
     if (preset) { applyPreset(preset.dataset.preset); return; }
+    if (e.target.closest('[data-more-presets]')) {
+      const more = AGENT_PRESETS.filter(p => !p.main);
+      testState.morePresets = !(testState.morePresets ?? more.some(p => p.id === testState.preset));
+      renderAgentSource(); return;
+    }
     const paste = e.target.closest('[data-quick-paste]');
     if (paste) { quickPaste(paste.dataset.quickPaste); return; }
     if (e.target.closest('[data-azure-refresh]')) { loadAzureModels(true); return; }
