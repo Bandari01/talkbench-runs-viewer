@@ -5979,6 +5979,22 @@ agent:
     greeting_text: "Hello, thanks for calling. How can I help?"
     sample_rate: 16000
 ` },
+  { id: 'gpt-live-luna', label: 'GPT-Live 1.2 + Luna', sub: 'gpt-live-1.2 → gpt-5.6-luna · reasoning medium', main: true, modality: 'voice', module: 'voice_agent.openai_live.OpenAILiveAgent',
+    yaml: `# OpenAI GPT-Live: gpt-live-1.2 talks to the caller and delegates the work (tools included) to a
+# Responses back end, gpt-5.6-luna with reasoning effort medium (set explicitly, not the server default).
+# Endpoint: the checkout's OPENAI_BASE_URL + /live/sessions (Azure).
+agent:
+  name: gpt-live-1-2-luna-medium
+  module: voice_agent.openai_live.OpenAILiveAgent
+  agents_max_supported_concurrency: 5   # same as GPT-Live + Astra
+  params:
+    model: gpt-live-1.2
+    backend_model: gpt-5.6-luna
+    backend_reasoning_effort: medium   # none | minimal | low | medium | high | xhigh | max (the model must support it)
+    voice: marin
+    greeting_text: "Hello, thanks for calling. How can I help?"
+    sample_rate: 16000
+` },
   { id: 'nova-2-sonic', label: 'Nova 2 Sonic', sub: 'amazon.nova-2-sonic-v1:0 · Bedrock', main: true, modality: 'voice', module: 'voice_agent.nova_sonic.NovaSonicAgent',
     yaml: `# Amazon Nova 2 Sonic over Bedrock's bidirectional stream; AWS credentials from the host (instance
 # role on EC2, AWS_PROFILE on a Mac). The stream is renewed before Bedrock's 8-minute cap.
