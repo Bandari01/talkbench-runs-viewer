@@ -12,7 +12,8 @@ Run directory names are globally unique, so runs from every checkout and both pr
 flat folder. `data/` is gitignored (tens of GB); `VIEWER_DATA_DIR` in `.env` (absolute, or relative
 to this repo) keeps it elsewhere — restart the viewer after changing it.
 Stars, notes, deleted-run names, test jobs and scheduled tests live in dotfiles next to the runs (`data/.stars.json`,
-`data/.run_notes.json`, `data/.deleted_runs.json`, `data/.test_jobs/`, `data/.test_schedules.json`).
+`data/.run_notes.json`, `data/.deleted_runs.json`, `data/.test_jobs/`, `data/.test_schedules.json`,
+`data/.evaluation_groups/`).
 
 Getting runs in:
 
@@ -124,12 +125,19 @@ process group is killed; talk-bench has no graceful stop) and resumed with `--re
 is in the data dir from the start, so it shows up in the run list within seconds and is re-read as
 scenarios start and finish. A test whose run dir is in a checkout (a job recorded before that change, or
 a resume of a run a checkout holds) clones it in as scenarios finish; once it completes with nothing
-left to resume, its checkout copy is deleted, as Sync does. At most 4 tests run at once:
-Start test and Resume are refused beyond that (a scheduled run waits for a slot), and Resume is
-refused while another test is still running in the same run directory. Tests run in their own
+left to resume, its checkout copy is deleted, as Sync does. Resume is refused while another test is
+still running in the same run directory. Tests run in their own
 session, so restarting the viewer does not stop them: on startup it re-attaches to running tests,
 and a test that ended while the viewer was down is settled from its log (done when the run
 completed, cancelled if it was being stopped, otherwise interrupted) and archived.
+
+**The queue.** Every test goes through one queue: Start test, Resume, schedules and evaluation groups.
+At most `VIEWER_MAX_RUNNING_TESTS` (default 4) run at once, and at most `VIEWER_MAX_RUNNING_PER_AGENT`
+(default 1) of the same agent. An agent here is its module and params without the ids that change per
+domain, so renaming it does not get it a second slot. Each time a slot is free the earliest test that may
+run starts: one held back by its own agent does not hold back the ones behind it. Single and scheduled
+tests go ahead of the waiting tests of evaluation groups. Up to `VIEWER_MAX_QUEUED_TESTS` (default 500)
+tests wait; they are records on disk, so a restart keeps them and their order.
 
 **Resume.** `talk-bench run --resume <run dir>` runs a run's errored and unfinished scenarios again
 (and scores finished ones left unscored), with the agent and task set its `run_config.json`
@@ -206,6 +214,34 @@ OpenAI-compatible server on the platform's host: vLLM, SGLang, llama.cpp, Ollama
 saved only after it answers. The checks read the keys from ai-agent-system's quarkus `.env`
 (`VIEWER_AI_AGENT_SYSTEM_DIR`, default `../ai-agent-system`) and keep their results in `data/.llm_model_checks.json`.
 
+### Evaluation groups
+
+A group is the standard evaluation of one agent: on each of Cedarway, Harborstone and Everfield, 4 sweeps of
+the ordinary tasks (`base`) and 3 sweeps of the domain's attack dataset, 21 tests in all, with the process audit
+on. The numbers and rules are `PROTOCOL` in `app/scorecard.py`; a change to them raises its `version`, and
+groups of different versions are never compared.
+
+- **Start** one with *Evaluation group…* on the Run test page. It uses the agent.yaml in the editor; an agent
+  built on a platform for one domain (Talkdesk, ElevenLabs) needs its id per domain, and an MCP server its
+  address per domain. A part of the domains can be ticked. The whole group is queued or, when the queue has no
+  room for all of it, nothing is. *Trial group* plays a few tasks per domain, to check a setup.
+- **State**: *complete* (all three domains have 4 + 3 finished sweeps under one setup), *partial*, *running*,
+  *failed*. The setup is the agent config, simulator, code version, time limits, speech complexity and
+  `--max-concurrency` of each run; the group page lists what differs.
+- **Attack make-up**: once a domain's attack sweeps are done, its button reruns the tasks with fewer than 2 valid
+  attacks, once per domain.
+- **Cancel / retry**: on the group page and on the group's row in the jobs table. Retry touches only tests that
+  failed, were stopped or left errored sessions (`--resume` where there is a run).
+- **Pages**: a group is one row of the run list, unfolding into its runs; `#/group/<id>` has the metrics by domain and
+  by task, `#/groups` compares groups. Runs made before groups are tagged *old protocol* and enter neither.
+
+Each run directory carries what is needed to rebuild this without the job records: `evaluation_group.json` (group,
+domain, sweep, protocol version, settings), `run_conditions.json` (`--max-concurrency` and how many other tests ran
+meanwhile) and, per session, `task_verdict_session_facts.json`, written after the run by the checkout's
+`task-verdict facts` (usage, tool-call errors, first verified action, replayed attack checks, discarded attempts).
+Metrics are computed in `app/scorecard.py`, a rule-by-rule mirror of talk-bench's `task_verdict` package: change
+`task_verdict` first. Reports are cached in `data/.evaluation_groups/`. List prices live in `task_verdict`'s `prices.yaml`.
+
 ### Scheduled tests
 
 **Schedule…** next to *Start test* saves the editor's test (agent YAML, source / domain / split,
@@ -220,7 +256,7 @@ A thread in the viewer process starts due tests through the same code as *Start 
 
 - tests only start while the viewer runs and the Mac is awake; one whose time passed while the
   viewer was stopped or the Mac asleep starts as soon as the viewer is back
-- while 4 tests run, a due test waits for a free slot
+- a due test joins the queue, ahead of the waiting tests of evaluation groups
 - the YAML is validated when the schedule is saved, but the checkout, its `.env` and any MCP tool
   server have to be in place at the start time; a test that cannot start then stays in the table
   as *not started* with the reason until it is edited or deleted
