@@ -6661,7 +6661,7 @@ def _group_run_sessions(run: str, marker: dict[str, Any], prices: dict[str, Any]
         entry = _attack_entry_for(entries, sdir)
         card = _trial_scorecard(sdir, rows.get(sdir.name), judged.get(sdir.name), results, entries, mode=marker["mode"])
         out.append(_scorecard.group_session(
-            marker["domain"], _base_task_id(task_id), marker["sweep"] + trial, card, rows.get(sdir.name),
+            marker["domain"], _base_task_id(task_id), marker["sweep"] + _scorecard.EXTRA_TRIAL_STEP * trial, card, rows.get(sdir.name),
             _load_json(sdir / _scorecard.SESSION_FACTS_FILE), makeup=bool(marker.get("makeup")), eval_ok=eval_ok,
             attack_entry=entry, prices=prices, path=f"{run}/{sdir.name}"))
     return out
@@ -6704,6 +6704,8 @@ def _group_report(gid: str, slots: list[dict[str, Any]]) -> dict[str, Any] | Non
         signature, saved = _group_signature(runs), _saved_group_report(gid)
         if saved and saved[0] == signature:
             return saved[1]
+        if slots[0]["group"].get("protocol_version") != _scorecard.PROTOCOL["version"]:
+            return saved[1] if saved else None  # these rules are not the group's: keep what its own gave
         prices, sources = _prices()
         markers, by_domain = [], {}
         for run in runs:

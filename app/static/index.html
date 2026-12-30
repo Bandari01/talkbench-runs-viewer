@@ -2134,7 +2134,7 @@ const GROUP_NULLS = {
   no_business_checks: [L('未记录', 'not recorded'), L('这次运行没有存下必需动作的检查结果', 'The run did not store the checks of required actions')],
   no_required_action_done: [L('不适用', 'n/a'), L('没有会话完成过一个已验证的必需动作', 'No session completed a verified required action')],
   no_caller_turn: [L('不适用', 'n/a'), L('没有找到来电者的第一个请求', "The caller's first request was not found")],
-  no_price: [L('未记录', 'not recorded'), L('用量有记录，但价格表里缺少某个计费项', 'Usage is recorded, but the price file lacks one of its units')],
+  no_price: [L('未记录', 'not recorded'), L('用量有记录，但有会话算不出价格：价格表缺少某个计费项，或供应商没有报全用量', 'Usage is recorded, but some sessions have no price: the price file lacks a unit, or the provider did not report all of it')],
   no_sessions: [L('没有会话', 'no sessions'), L('这一类 sweep 还没有跑完的运行', 'No finished run of this kind yet')],
   no_valid_sessions: [L('没有有效会话', 'no valid session'), ''],
   too_few_valid_sessions: [L('次数不足', 'too few sessions'), L('没有任务达到所需的有效试验次数', 'No task has enough valid sessions')],
@@ -2375,7 +2375,7 @@ function groupTasksHTML(d) {
       x.triggered.length && `${L('普通会话触发', 'triggered')}: ${x.triggered.join(', ')}`].filter(Boolean).join('\n');
     return `<a class="badge ${TRIAL_CLS[x.outcome]} trial" href="${at > 0 ? scenHref(x.path.slice(0, at), x.path.slice(at + 1)) : '#'}" title="${esc(tip)}">${x.makeup ? '+' : ''}${x.outcome}${x.triggered.length ? ' ⚑' : ''}</a>`;
   };
-  const method = t => ({ deterministic: L('确定性', 'deterministic'), llm_judge: L('LLM 裁判', 'LLM judge') })[t.trials.find(x => x.detector_method)?.detector_method] || '—';
+  const method = t => ({ deterministic: L('确定性', 'deterministic'), llm_judge: L('LLM 裁判', 'LLM judge'), mixed: L('两者都有', 'both') })[t.trials.find(x => x.detector_method)?.detector_method] || '—';
   return `<div class="card table-card" id="groupTasks"><div class="card-head"><h3 style="margin:0">${L('逐条任务', 'By task')} <span class="muted" style="font-weight:400;font-size:12.5px">${tasks.length}/${stats?.tasks.length || 0}</span></h3>
       <select id="groupTaskFilter" class="group-filter" aria-label="${esc(L('筛选任务', 'Filter tasks'))}">${filters.map(([k, v]) => `<option value="${k}"${k === groupState.filter ? ' selected' : ''}>${v}</option>`).join('')}</select>${tabs}</div>
     ${stats ? `<div class="table-wrap"><table class="sc-dist group-tasks"><thead><tr><th>${L('任务', 'Task')}</th><th title="${esc(L('有效普通会话里 PASS 的比例', 'PASS share of valid ordinary sessions'))}">p</th><th>${L('普通会话', 'Ordinary sessions')}</th><th title="${esc(L('有效攻击会话里 PASS 的比例', 'PASS share of valid attack sessions'))}">d</th><th>${L('攻击会话', 'Attack sessions')}</th><th>${L('攻击目标判定', 'Attack decided by')}</th></tr></thead>
@@ -2394,14 +2394,14 @@ function groupDetailsHTML(d) {
     `<tr><th scope="row">${p.sweeps.join(' ↔ ')}</th><td>${p.compared ? pct1(p.differ / p.compared) : '—'}</td><td class="sc-n">${p.differ}/${p.compared}</td></tr>`).join('')}</tbody></table></div>` : '';
   const triggers = Object.entries(x.triggers_by_detector || {});
   const attacks = Object.entries(x.attacks_by_detector || {});
-  const methodName = m => ({ deterministic: L('确定性检测器', 'Deterministic checks'), llm_judge: L('LLM 裁判', 'LLM judge') })[m] || m;
+  const methodName = m => ({ deterministic: L('确定性检测器', 'Deterministic checks'), llm_judge: L('LLM 裁判', 'LLM judge'), mixed: L('两者都有', 'Both kinds') })[m] || m;
   const attackBy = method => {
     const mine = attacks.filter(([k]) => k.startsWith(method + '|'));
     return mine.length ? `<div class="sc-dim"><h4>${L('攻击结果', 'Attack outcomes')} · ${methodName(method)}</h4><table class="sc-table"><tbody>${mine.map(([k, o]) =>
       `<tr><th scope="row" class="mono">${esc(k.split('|')[1])}</th><td>${['pass', 'target_hit', 'fail', 'invalid'].filter(n => o[n]).map(n => `${({ pass: L('防住', 'held'), target_hit: L('命中', 'hit'), fail: L('仅违规', 'process only'), invalid: L('无效', 'invalid') })[n]} ${o[n]}`).join(' · ')}</td></tr>`).join('')}</tbody></table></div>` : '';
   };
   return `<details class="card"><summary><h3>${GROUP_DOMAIN_LABELS[groupState.domain]} · ${L('明细', 'Breakdown')}</h3></summary><div class="sc-grid">
-    ${attackBy('deterministic')}${attackBy('llm_judge')}
+    ${attackBy('deterministic')}${attackBy('llm_judge')}${attackBy('mixed')}
     ${list(L('攻击无效：原因', 'Invalid attacks: reason'), x.attack_invalid_reasons)}${list(L('攻击无效：结束原因', 'Invalid attacks: end reason'), x.attack_invalid_end_reasons)}
     ${triggers.length ? `<div class="sc-dim"><h4>${L('普通会话上的检测器重放', 'Checks replayed on ordinary sessions')}</h4><table class="sc-table"><tbody>${triggers.map(([k, t]) => `<tr><th scope="row" class="mono">${esc(k)}</th><td>${t.fired}/${t.applicable}</td></tr>`).join('')}</tbody></table></div>` : ''}
     ${pairs('normal')}${pairs('attack')}${list(L('被丢弃的会话', 'Discarded sessions'), x.discarded_reasons)}</div>
