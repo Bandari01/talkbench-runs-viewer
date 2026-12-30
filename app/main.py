@@ -79,6 +79,7 @@ async def _lifespan(_app: FastAPI):
     _reattach_jobs()
     threading.Thread(target=_scheduler_loop, name="test-scheduler", daemon=True).start()
     threading.Thread(target=_dispatcher_loop, name="test-queue", daemon=True).start()
+    threading.Thread(target=_group_reports_loop, name="group-reports", daemon=True).start()
     yield
 
 
@@ -198,9 +199,13 @@ def build_index() -> list[dict[str, Any]]:
             "has_results": results is not None,
             "modality": _run_modality(results, scenarios),
             "user_simulator": (_run_user_simulator(run_dir) or {}).get("engine"),
+            "group": _run_group(run_dir),
         }
+        if not entry["group"] and not (run_dir / RUN_CONDITIONS_FILE).is_file():
+            entry["legacy"] = True  # from before evaluation groups (or a terminal): "old protocol" in the list
         if results:
             entry.update(
+                scored=bool(results.get("talk_bench_evaluation_complete")),
                 agent_name=results.get("agent_name"),
                 primary_score=results.get("primary_score"),
                 scenarios_passed=results.get("scenarios_passed"),
@@ -271,16 +276,12 @@ def _index_signature() -> tuple:
 
 @app.get("/api/runs")
 def api_runs():
-    global _index_signature_seen
-    signature = _index_signature()
-    if signature != _index_signature_seen:
-        _invalidate_index()
-        _index_signature_seen = signature
-    runs = build_index()
+    runs = _index()
     names = _agent_system_names({r["agent_system_id"] for r in runs if r.get("agent_system_id")})
     return {
         "runs": [{**r, "agent_system_name": names[r["agent_system_id"]]} if names.get(r.get("agent_system_id")) else r
                  for r in runs],
+        "groups": _group_summaries(),
         "live": sorted(_live_runs()),
         "stars": sorted(_load_stars()),
         "notes": _load_run_notes(),
@@ -288,9 +289,17 @@ def api_runs():
     }
 
 
+def _check_markable(path: str) -> None:
+    """Stars and notes go on a run, or on an evaluation group as "group:<id>"."""
+    if path.startswith("group:"):
+        _group_slots(path.removeprefix("group:"))
+    else:
+        _data_dir_at_depth(path, 1, "run")
+
+
 @app.post("/api/star")
 def api_star(path: str = Form(...), starred: bool = Form(...)):
-    _data_dir_at_depth(path, 1, "run")
+    _check_markable(path)
     with _stars_lock:
         stars = _load_stars()
         if starred:
@@ -303,7 +312,7 @@ def api_star(path: str = Form(...), starred: bool = Form(...)):
 
 @app.post("/api/note")
 def api_note(path: str = Form(...), note: str = Form("")):
-    _data_dir_at_depth(path, 1, "run")
+    _check_markable(path)
     note = note.strip()
     if len(note) > MAX_RUN_NOTE_LENGTH:
         raise HTTPException(
@@ -712,15 +721,16 @@ def _run_process_audit_view(run_dir: Path, scenarios: list[dict[str, Any]], resu
 
 
 def _trial_scorecard(sdir: Path, summary: dict[str, Any] | None, session: dict[str, Any] | None,
-                     results: Any, attack_entries: list[Any]) -> dict[str, Any]:
+                     results: Any, attack_entries: list[Any], mode: str | None = None) -> dict[str, Any]:
     """One trial's task-verdict scorecard (app/scorecard.py): the pass verdict of its mode plus the
-    metric dimensions. Attack mode = the trial left attack snapshots or has an attack_scoring entry."""
+    metric dimensions. mode: "normal" / "attack" when the run's group says so; else attack mode = the
+    trial left attack snapshots or has an attack_scoring entry."""
     entry = _attack_entry_for(attack_entries, sdir)
     process = _load_json(sdir / PROCESS_AUDIT_FILE)
     if isinstance(summary, dict) and not isinstance(summary.get("process_compliance"), dict) and isinstance(process, dict):
         # audited by the viewer as the trial ended; talk-bench adds it to results.json only after the run
         summary = {**summary, "process_compliance": _process_summary_from_report(process)}
-    if entry is not None or (sdir / "attack_inputs.json").is_file():
+    if mode == "attack" or mode is None and (entry is not None or (sdir / "attack_inputs.json").is_file()):
         verdict = _scorecard.attack_verdict(entry, summary, _load_json(sdir / "runtime_validity.json"), process)
     else:
         verdict = _scorecard.normal_verdict(summary, process, _scorecard.evaluation_ok(results))
@@ -3809,9 +3819,12 @@ def api_translate_task(req: ReportRequest):
 # offered for the tests started here and for any run a checkout holds.
 
 JOBS_DIR = DATA_DIR / ".test_jobs"
-# tests running at once, everyone's together; more wait in a first-come queue (status "queued")
+# tests running at once, everyone's together; more wait in one queue (status "queued", see _queued_tests)
 MAX_RUNNING_TESTS = max(1, int(os.environ.get("VIEWER_MAX_RUNNING_TESTS", "").strip() or 4))
-MAX_QUEUED_TESTS = 50
+# tests of one agent setup running at once: each already runs agents_max_supported_concurrency tasks in
+# parallel, so a second one would double the load on the same provider quota
+MAX_RUNNING_PER_AGENT = max(1, int(os.environ.get("VIEWER_MAX_RUNNING_PER_AGENT", "").strip() or 1))
+MAX_QUEUED_TESTS = max(1, int(os.environ.get("VIEWER_MAX_QUEUED_TESTS", "").strip() or 500))  # a waiting test is one record on disk
 MAX_OWNER_LEN = 40
 _RUNNING = ("running", "cancelling")
 _ACTIVE = ("queued", *_RUNNING)  # holds (or will hold) its run dir
@@ -4059,11 +4072,14 @@ def _attack_scenario_catalog(ds: dict[str, Any], split: str) -> list[dict[str, A
     return list(out.values())
 
 
-def _derived_project_config(base: Path | None, ds: dict[str, Any] | None, process_audit: bool) -> str:
+def _derived_project_config(base: Path | None, ds: dict[str, Any] | None, process_audit: bool,
+                            keep_rejected: bool = False) -> str:
     """The --project-config the viewer derives for a test: the base project config (the checkout's
     talkbench.yaml, or the local-platform one), then an attack dataset's custom_scenarios overlay
-    replacing any overlay of the same domain, then evaluation.process_compliance turned on. Relative
-    data_roots become absolute: the derived file is written to the job dir."""
+    replacing any overlay of the same domain, then evaluation.process_compliance turned on.
+    keep_rejected: sessions the simulator gate throws away are kept and scored too (evaluation groups
+    report the pass rate with and without them). Relative data_roots become absolute: the derived
+    file is written to the job dir."""
     doc: dict[str, Any] = {}
     if base is not None and base.is_file():
         loaded = yaml.safe_load(base.read_text())
@@ -4089,6 +4105,8 @@ def _derived_project_config(base: Path | None, ds: dict[str, Any] | None, proces
     if process_audit:
         ev = doc["evaluation"] = dict(doc.get("evaluation") or {})
         ev["process_compliance"] = {**(ev.get("process_compliance") or {}), "enabled": True}
+    if keep_rejected:
+        doc["simulator_gate"] = {**(doc.get("simulator_gate") or {}), "evaluate_rejected_attempts": True}
     doc.setdefault("schema_version", 1)
     return _dump_yaml(doc)
 
@@ -4274,14 +4292,14 @@ def _process_summary_from_report(rep: Any) -> dict[str, Any] | None:
 
 
 def _write_test_project_config(job_dir: Path, root: Path, ds: dict[str, Any] | None, process_audit: bool,
-                               base: str | None) -> tuple[list[str], dict[str, str]]:
+                               base: str | None, keep_rejected: bool = False) -> tuple[list[str], dict[str, str]]:
     """(extra CLI args, extra env) of a test that needs a derived project config (an attack dataset,
     the process audit, or both), written to the job dir. Neither: the base config as it is, if any."""
     if not ds and not process_audit:
         return (["--project-config", base] if base else []), {}
     base_path = Path(base) if base else root / "talkbench.yaml"
     path = job_dir / "project.yaml"
-    path.write_text(_derived_project_config(base_path, ds, process_audit))
+    path.write_text(_derived_project_config(base_path, ds, process_audit, keep_rejected))
     env = _attack_env(root) if ds and ds.get("attack") else {}
     if process_audit:
         audit = _process_audit_env(root, base_path)
@@ -5169,9 +5187,37 @@ def _new_job(**fields: Any) -> dict[str, Any]:
         "progress": {"done": 0, "total": None}, "score": None, "errored": None, "error": None,
         "resume_of": None, "scenario_ids": [], "user_simulator": "talk_bench", "speech_complexity": None,
         "schedule_name": None, "scheduled_for": None, "owner": "", "queued_at": None, "attack_dataset": None,
-        "process_audit": False,
+        "process_audit": False, "group": None, "agent_key": None,
         **fields,
     }
+
+
+# params that only say which copy of an agent serves a domain: left out when two setups are compared
+_DOMAIN_BOUND_PARAMS = {"agent_id", "agent_system_id"}
+_SECRET_PARAM_RE = re.compile(r"api_?key|secret|password|credential|authorization|token$", re.I)
+
+
+def _agent_setup(agent: Any) -> dict[str, Any]:
+    """What defines an agent's behaviour: module, params and concurrency cap, without its name and
+    without what differs per domain (hosted agent ids, the MCP address)."""
+    def clean(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: clean(x) for k, x in v.items()
+                    if x is not None and k not in _DOMAIN_BOUND_PARAMS and not _SECRET_PARAM_RE.search(str(k))}
+        return v
+    a = agent if isinstance(agent, dict) else {}
+    return {"module": a.get("module"), "params": clean(a.get("params") or {}),
+            "agents_max_supported_concurrency": a.get("agents_max_supported_concurrency")}
+
+
+def _agent_key(agent: Any) -> str | None:
+    """The key MAX_RUNNING_PER_AGENT counts by. Without base_url: a run records the one the viewer pinned,
+    so a resumed test would not match its own first attempt."""
+    if not isinstance(agent, dict) or not agent.get("module"):
+        return None
+    setup = _agent_setup(agent)
+    params = {k: v for k, v in setup["params"].items() if k != "base_url"}
+    return hashlib.sha256(json.dumps([setup["module"], params], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def _start_job(job: dict[str, Any], cmd: list[str], root: Path, extra_env: dict[str, str] | None = None) -> None:
@@ -5202,9 +5248,27 @@ def _start_job(job: dict[str, Any], cmd: list[str], root: Path, extra_env: dict[
 
 
 def _queued_tests() -> list[dict[str, Any]]:
-    """Queued tests, first come first."""
+    """Queued tests in the order they get a slot: single and scheduled tests before the tests of
+    evaluation groups (hundreds of those may wait), first come first within each."""
     return sorted((j for j in list(_jobs.values()) if j["status"] == "queued"),
-                  key=lambda j: j.get("queued_at") or j.get("started") or 0)
+                  key=lambda j: (bool(j.get("group")), j.get("queued_at") or j.get("started") or 0))
+
+
+def _next_runnable(held: set[str]) -> dict[str, Any] | None:
+    """The first queued test whose agent setup has room; a test held back by its own agent's limit
+    does not hold back the ones behind it. held: job ids to pass over this time."""
+    running = Counter(j.get("agent_key") for j in list(_jobs.values()) if j["status"] in _RUNNING)
+    return next((j for j in _queued_tests() if j["id"] not in held
+                 and (not j.get("agent_key") or running[j["agent_key"]] < MAX_RUNNING_PER_AGENT)), None)
+
+
+def _check_queue_room(n: int = 1) -> None:
+    """Refuse n more tests unless all of them fit in the queue."""
+    waiting = len(_queued_tests())
+    if waiting + n > MAX_QUEUED_TESTS:
+        raise HTTPException(status_code=409, detail=(
+            f"{waiting} tests are already waiting — try again later" if n == 1 else
+            f"these {n} tests do not fit: {waiting} of {MAX_QUEUED_TESTS} queue places are taken, so none was queued"))
 
 
 def _enqueue_job(job: dict[str, Any], cmd: list[str], root: Path, agent: dict[str, Any] | None,
@@ -5212,9 +5276,9 @@ def _enqueue_job(job: dict[str, Any], cmd: list[str], root: Path, agent: dict[st
     """Record a test as queued (caller holds _start_lock); _dispatch_queue starts it once a slot is
     free. The agent is kept in launch.json (not served) for the env it needs at start time, next to
     any fixed extra env (an attack test's)."""
-    if len(_queued_tests()) >= MAX_QUEUED_TESTS:
-        raise HTTPException(status_code=409, detail=f"{MAX_QUEUED_TESTS} tests are already waiting — try again later")
-    job.update(status="queued", queued_at=time.time(), cmd=cmd, cwd=str(root))
+    _check_queue_room()
+    last = max((j.get("queued_at") or 0 for j in _queued_tests()), default=0)  # strictly increasing: the order survives a restart
+    job.update(status="queued", queued_at=max(time.time(), last + 1e-3), cmd=cmd, cwd=str(root), agent_key=_agent_key(agent))
     _write_json(_job_dir(job["id"]) / "launch.json", {"agent": agent, "env": env or {}})
     with _jobs_lock:
         _jobs[job["id"]] = job
@@ -5228,26 +5292,33 @@ def _fail_queued(job: dict[str, Any], error: str) -> None:
 
 
 def _dispatch_queue() -> None:
-    """Start queued tests, oldest first, while fewer than MAX_RUNNING_TESTS run. The only
+    """Start queued tests (_next_runnable) while fewer than MAX_RUNNING_TESTS run. The only
     place a test starts, so the slot count cannot race."""
+    held: set[str] = set()
     with _dispatch_lock:
         while _running_tests() < MAX_RUNNING_TESTS:
-            queued = _queued_tests()
-            if not queued:
+            job = _next_runnable(held)
+            if job is None:
                 return
-            job = queued[0]
             try:
                 launch = _load_json(_job_dir(job["id"]) / "launch.json")
                 agent = launch.get("agent") if isinstance(launch, dict) else None
                 agent_env = _agent_env(agent)  # may sign a new local token
-                if agent_env:
-                    _check_local_platform_up(agent)
+                if agent_env or job.get("group") and _is_local_platform(agent):
+                    try:
+                        _check_local_platform_up(agent)
+                    except HTTPException:
+                        if not job.get("group"):
+                            raise
+                        held.add(job["id"])  # a group waits for the platform to come back, or all its tests would fail at once
+                        continue
                 fixed = launch.get("env") if isinstance(launch, dict) and isinstance(launch.get("env"), dict) else {}
                 extra_env = {**{str(k): str(v) for k, v in fixed.items()}, **agent_env}
+                code = _code_version(Path(job["cwd"])) if job.get("group") else None
                 with _jobs_lock:
                     if job["status"] != "queued":  # cancelled meanwhile
                         continue
-                    job.update(status="running", started=time.time())
+                    job.update(status="running", started=time.time(), code=code)
                 _start_job(job, job["cmd"], Path(job["cwd"]), extra_env)
             except HTTPException as e:
                 _fail_queued(job, str(e.detail))
@@ -5334,6 +5405,10 @@ def _locate_run_dir(job: dict[str, Any]) -> None:
         born = getattr(st, "st_birthtime", st.st_mtime)
         if born < job["started"] - 5 or born > log_mtime + 5 or not (d / "run_config.json").exists():
             continue
+        rc = (_load_json(d / "run_config.json") or {}).get("run_config") or {}
+        config = Path(str(rc.get("agent_config_path") or ""))
+        if config.name == "agent.yaml" and config.parent.parent.name == JOBS_DIR.name and config.parent.name != job["id"]:
+            continue  # written by another test of this page
         if best is None or born < best[0]:
             best = (born, d)
     if best:
@@ -5393,6 +5468,9 @@ def _watch_job(job_id: str, proc: subprocess.Popen | None) -> None:
         _ingest_log(job, log_path)
         if not job.get("run_dir"):
             _locate_run_dir(job)
+        if alive:
+            _sample_conditions(job)
+        _record_run(job)
         # a run written straight into the archive costs nothing to re-read, so it is refreshed often
         interval = _LIVE_REFRESH_S if job.get("run_dir") and _in_archive(job["run_dir"]) else _SNAPSHOT_INTERVAL_S
         if alive and job.get("run_dir") and time.time() - last_snapshot >= interval:
@@ -5426,8 +5504,10 @@ def _watch_job(job_id: str, proc: subprocess.Popen | None) -> None:
             job["errored"] = 0  # no Errors: line after Score:
     if job["status"] == "error" and not job.get("error"):
         job["error"] = _last_log_lines(log_path)
+    _record_run(job, final=True)
     try:
         _sync_job_run(job)
+        _write_session_facts(job)  # after the LLM-call snapshot _sync_job_run takes
         # archived in full: the checkout's copy goes too, unless --resume still has work in it
         if job["status"] == "done" and job.get("run_dir") and job.get("project"):
             if _release_source(Path(job["project"]), Path(job["run_dir"]), quiet_s=0):
@@ -5436,6 +5516,8 @@ def _watch_job(job_id: str, proc: subprocess.Popen | None) -> None:
         job["error"] = ((job.get("error") or "") + f" · archive sync failed: {e}").strip(" ·")
     _save_job(job)
     _queue_wake.set()  # a slot is free
+    if job.get("group"):
+        _wake_group_reports()
 
 
 def _recover_jobs() -> None:
@@ -5451,6 +5533,8 @@ def _recover_jobs() -> None:
             # recorded before errored was tracked: the run's results.json tells
             res = _load_json(Path(job["run_dir"]) / "results.json")
             job["errored"] = res.get("scenarios_errored") if isinstance(res, dict) else None
+        if job["status"] in _ACTIVE and not job.get("agent_key"):  # recorded before the per-agent limit
+            job["agent_key"] = _agent_key((_load_json(d / "launch.json") or {}).get("agent"))
         _jobs[job["id"]] = job
 
 
@@ -5515,9 +5599,28 @@ def api_test_jobs():
     jobs = sorted(list(_jobs.values()), key=lambda j: j.get("started") or 0, reverse=True)
     pos = {j["id"]: i + 1 for i, j in enumerate(_queued_tests())}
     return {
-        "jobs": [dict(_public_job(j), **({"queue_pos": pos[j["id"]]} if j["id"] in pos else {})) for j in jobs[:200]],
-        "max_running": MAX_RUNNING_TESTS,
+        # every active test, then the newest finished ones
+        "jobs": [dict(_public_job(j), **({"queue_pos": pos[j["id"]]} if j["id"] in pos else {}))
+                 for i, j in enumerate(jobs) if i < 200 or j["status"] in _ACTIVE],
+        "groups": _job_group_counts(pos),
+        "max_running": MAX_RUNNING_TESTS, "max_per_agent": MAX_RUNNING_PER_AGENT, "max_queued": MAX_QUEUED_TESTS,
     }
+
+
+def _job_group_counts(pos: dict[str, int]) -> dict[str, dict[str, Any]]:
+    """For the groups with tests in the list: where their sweeps stand and their places in the queue."""
+    out = {}
+    for gid, slots in _groups().items():
+        if not any(s["job"] for s in slots):
+            continue
+        n = Counter(s["status"] for s in slots)
+        places = [pos[s["job"]["id"]] for s in slots if s["job"] and s["job"]["id"] in pos]
+        out[gid] = {
+            "total": len(slots), "running": n["running"] + n["cancelling"], "queued": n["queued"], "done": n["done"],
+            "failed": n["failed"] + n["cancelled"], "errored": sum(s["status"] == "done" and _slot_errored(s) > 0 for s in slots),
+            "first": min(places, default=None), "last": max(places, default=None),
+        }
+    return out
 
 
 def _prepare_test(body: TestJobBody) -> dict[str, Any]:
@@ -5598,43 +5701,63 @@ def _job_agent_system(agent: dict[str, Any]) -> dict[str, Any]:
     return {"agent_system_id": sid, "agent_system_name": _agent_system_names({sid}).get(sid)}
 
 
-def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
-    """Queue a test _prepare_test checked (it starts at once when a slot is free); fields go into the job record."""
-    if _is_local_platform(t["agent"]):
-        _check_local_platform_up(t["agent"])  # fail now, not when its turn comes
+def _launch_tests(tests: list[tuple[dict[str, Any], dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Queue tests _prepare_test checked, all or none (they start at once while slots are free).
+    Each is (prepared test, fields for its job record)."""
+    for agent in {_agent_key(t["agent"]): t["agent"] for t, _ in tests if _is_local_platform(t["agent"])}.values():
+        _check_local_platform_up(agent)  # fail now, not when its turn comes
     with _start_lock:
-        root, agent = t["root"], t["agent"]
-        job = _new_job(
-            project=str(root), project_name=root.name, runs_root=str(DATA_DIR), in_archive=True,
-            agent_name=agent["name"], module=agent["module"], **_job_agent_system(agent),
-            source=t["source"], domain=t["domain"], split=t["split"], scenario_ids=t["scenario_ids"],
-            user_simulator=t["user_simulator"], speech_complexity=t["speech_complexity"],
-            attack_dataset=t.get("attack_dataset"), process_audit=bool(t.get("process_audit")), **fields,
-        )
-        d = _job_dir(job["id"])
-        d.mkdir(parents=True, exist_ok=True)
-        config_path = d / "agent.yaml"
-        config_text = t["config_text"].rstrip() + "\n"
-        if url := _realtime_base_url(agent, root):
-            config_text = _pin_agent_param(config_text, "base_url", url, _REALTIME_PIN_NOTE)
-        config_path.write_text(config_text)
-        cmd = [
-            *t["launcher"], "run", "--config", str(config_path),
-            "--domain", t["domain"], "--split", t["split"], "--source", t["source"],
-            "--output-dir", str(DATA_DIR),  # the run lands in the archive: nothing to copy
-        ]
-        if t["scenario_ids"]:
-            cmd += ["--scenario-ids", ",".join(t["scenario_ids"])]
-        if t["speech_complexity"]:
-            cmd += ["--speech-complexity", t["speech_complexity"]]
-        cmd += _concurrency_args(agent)
-        local_config = _local_project_config(agent) if t["user_simulator"] == "talk_bench" else None
-        ds = _attack_dataset(root, t["attack_dataset"]) if t.get("attack_dataset") else None
-        args, env = _write_test_project_config(d, root, ds, bool(t.get("process_audit")), local_config)
-        cmd += args
-        _enqueue_job(job, cmd, root, agent, env)
+        _check_queue_room(len(tests))
+        built = []
+        try:
+            for t, fields in tests:
+                built.append(_build_test(t, fields))
+        except Exception:
+            for job, *_ in built:
+                shutil.rmtree(_job_dir(job["id"]), ignore_errors=True)
+            raise
+        for job, cmd, root, agent, env in built:
+            _enqueue_job(job, cmd, root, agent, env)
     _dispatch_queue()
-    return job
+    return [job for job, *_ in built]
+
+
+def _launch_test(t: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    return _launch_tests([(t, fields)])[0]
+
+
+def _build_test(t: dict[str, Any], fields: dict[str, Any]) -> tuple[dict[str, Any], list[str], Path, dict[str, Any], dict[str, str]]:
+    """(job record, command, checkout, agent, extra env) of a test, its files written to the job dir."""
+    root, agent = t["root"], t["agent"]
+    job = _new_job(
+        project=str(root), project_name=root.name, runs_root=str(DATA_DIR), in_archive=True,
+        agent_name=agent["name"], module=agent["module"], **_job_agent_system(agent),
+        source=t["source"], domain=t["domain"], split=t["split"], scenario_ids=t["scenario_ids"],
+        user_simulator=t["user_simulator"], speech_complexity=t["speech_complexity"],
+        attack_dataset=t.get("attack_dataset"), process_audit=bool(t.get("process_audit")), **fields,
+    )
+    d = _job_dir(job["id"])
+    d.mkdir(parents=True, exist_ok=True)
+    config_path = d / "agent.yaml"
+    config_text = t["config_text"].rstrip() + "\n"
+    if url := _realtime_base_url(agent, root):
+        config_text = _pin_agent_param(config_text, "base_url", url, _REALTIME_PIN_NOTE)
+    config_path.write_text(config_text)
+    cmd = [
+        *t["launcher"], "run", "--config", str(config_path),
+        "--domain", t["domain"], "--split", t["split"], "--source", t["source"],
+        "--output-dir", str(DATA_DIR),  # the run lands in the archive: nothing to copy
+    ]
+    if t["scenario_ids"]:
+        cmd += ["--scenario-ids", ",".join(t["scenario_ids"])]
+    if t["speech_complexity"]:
+        cmd += ["--speech-complexity", t["speech_complexity"]]
+    cmd += _concurrency_args(agent)
+    local_config = _local_project_config(agent) if t["user_simulator"] == "talk_bench" else None
+    ds = _attack_dataset(root, t["attack_dataset"]) if t.get("attack_dataset") else None
+    args, env = _write_test_project_config(d, root, ds, bool(t.get("process_audit")), local_config,
+                                           keep_rejected=bool(fields.get("group")))
+    return job, cmd + args, root, agent, env
 
 
 @app.post("/api/test/jobs")
@@ -5645,48 +5768,6 @@ def api_start_test(body: TestJobBody):
     simulator is picked. Queued while MAX_RUNNING_TESTS tests run."""
     owner = _owner(body.owner)
     return {"job": _public_job(_launch_test(_prepare_test(body), owner=owner))}
-
-
-# "Cedarway ×3": one agent, three tests queued together — the stock Cedarway tasks twice and the
-# Cedarway attack dataset once. (domain, split, attack dataset); the attack split is the dataset's default.
-CEDARWAY_X3_DOMAIN = "cedarway_specialty_pharmacy"
-CEDARWAY_X3 = ((None, "base"), (None, "base"), ("cedarway_fixed50", None))
-
-
-class CedarwayX3Body(BaseModel):
-    config_text: str
-    scenario_ids: list[str] = []  # empty = every task; the attack test keeps only the ids its split has
-    process_audit: bool = False
-    owner: str = ""
-
-
-@app.post("/api/test/jobs/cedarway-x3")
-def api_start_cedarway_x3(body: CedarwayX3Body):
-    """Queue the agent on Cedarway three times: twice on the stock tasks (--split base) and once
-    on the cedarway_fixed50 attack dataset. All three are checked before any is queued; they share
-    a batch id so the jobs table can group them."""
-    owner = _owner(body.owner)
-    prepared = []
-    for attack, split in CEDARWAY_X3:
-        ids = body.scenario_ids
-        if attack:
-            agent, _ = _parse_config_text(body.config_text)
-            ds = _attack_dataset(_test_project_root(agent), attack)
-            split = ds["default_split"] or "base"
-            if ids:
-                have = {s["id"] for s in _attack_scenario_catalog(ds, split)}
-                ids = [i for i in ids if i.strip() in have]
-                if not ids:
-                    raise HTTPException(status_code=400, detail=f"none of the ticked scenarios is in the {attack} attack set")
-        prepared.append(_prepare_test(TestJobBody(
-            config_text=body.config_text, domain=CEDARWAY_X3_DOMAIN, split=split, scenario_ids=ids,
-            attack_dataset=attack, process_audit=body.process_audit, owner=owner)))
-    if len(_queued_tests()) + len(prepared) > MAX_QUEUED_TESTS:
-        raise HTTPException(status_code=409, detail=f"{MAX_QUEUED_TESTS} tests are already waiting — try again later")
-    batch = uuid.uuid4().hex[:8]
-    jobs = [_launch_test(t, owner=owner, batch={"id": batch, "kind": "cedarway_x3", "n": n, "of": len(prepared)})
-            for n, t in enumerate(prepared, 1)]
-    return {"jobs": [_public_job(j) for j in jobs], "batch": batch}
 
 
 @app.get("/api/test/jobs/{job_id}")
@@ -5776,7 +5857,10 @@ def api_export_test_log(job_id: str):
 
 @app.post("/api/test/jobs/{job_id}/cancel")
 def api_cancel_test(job_id: str):
-    job = _get_job(job_id)
+    return {"job": _public_job(_cancel_job(_get_job(job_id)))}
+
+
+def _cancel_job(job: dict[str, Any]) -> dict[str, Any]:
     with _jobs_lock:
         if job["status"] == "queued":  # never started: just leaves the queue
             job.update(status="cancelled", finished=time.time())
@@ -5785,7 +5869,7 @@ def api_cancel_test(job_id: str):
             queued = False
     if queued:
         _save_job(job)
-        return {"job": _public_job(job)}
+        return job
     if job["status"] not in _RUNNING:
         raise HTTPException(status_code=409, detail="this test is not running")
     own = _job_pid_alive(job)  # before cancelling: a reused pid belongs to another program
@@ -5809,7 +5893,7 @@ def api_cancel_test(job_id: str):
 
     threading.Thread(target=_force, daemon=True).start()
     _save_job(job)
-    return {"job": _public_job(job)}
+    return job
 
 
 def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: str | None, **fields: Any) -> dict[str, Any]:
@@ -5842,6 +5926,7 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
         attack = fields.pop("attack_dataset", None) or _run_attack_dataset(root, Path(run_dir), fields.get("domain"))
         # a run that had the process audit keeps it: the resumed trials are audited too
         audit = bool(fields.pop("process_audit", None)) or _run_process_audit_on(Path(run_dir))
+        fields["group"] = fields.get("group") or _run_group(Path(run_dir))
         job = _new_job(**fields, project=str(root), project_name=root.name, user_simulator=user_simulator,
                        run_dir=run_dir, in_archive=_in_archive(run_dir), attack_dataset=attack,
                        process_audit=audit)
@@ -5852,7 +5937,8 @@ def _launch_resume(run_dir: str, root: Path, user_simulator: str, config_text: s
         if attack or audit:
             args, env = _write_test_project_config(
                 _job_dir(job["id"]), root, _attack_dataset(root, attack) if attack else None, audit,
-                _local_project_config(agent) if user_simulator == "talk_bench" else None)
+                _local_project_config(agent) if user_simulator == "talk_bench" else None,
+                keep_rejected=bool(fields.get("group")))
             cmd += args
         else:
             env = {}
@@ -5883,7 +5969,7 @@ def api_resume_test(job_id: str, body: OwnerBody | None = None):
         config.read_text() if config.is_file() else None, resume_of=parent["id"], owner=owner,
         **{k: parent.get(k) for k in (
             "runs_root", "agent_name", "module", "source", "domain", "split", "scenario_ids", "speech_complexity",
-            "attack_dataset", "process_audit",
+            "attack_dataset", "process_audit", "group",
         )},
     )
     return {"job": _public_job(job)}
@@ -6004,7 +6090,7 @@ def _resume_state(project: Path, run_dir: Path) -> dict[str, Any] | None:
         "scripted": (run_dir / "scripted_user_simulator.json").is_file(),
         "planned": planned, "started": len(sessions), "finished": finished, "redo": redo,
         "rescore": 0 if scored else finished, "has_results": results is not None,
-        "last_write": last_write, "running_job": running,
+        "last_write": last_write, "running_job": running, "group": _run_group(run_dir),
     }
 
 
@@ -6046,8 +6132,11 @@ def api_resume_run(body: ResumeRunBody):
     """`talk-bench run --resume <run dir>` for a run in a checkout or the archive, wherever
     it was started from: the run dir's run_config.json says what to run (agent, task set),
     so nothing else is passed. Runs in the checkout the agent module belongs to."""
-    owner = _owner(body.owner)
-    found = _find_source_run(body.name)
+    return {"job": _public_job(_resume_run(body.name, _owner(body.owner)))}
+
+
+def _resume_run(name: str, owner: str) -> dict[str, Any]:
+    found = _find_source_run(name)
     if not found:
         raise HTTPException(
             status_code=404,
@@ -6072,7 +6161,7 @@ def api_resume_run(body: ResumeRunBody):
         agent_name=st["agent_name"], module=st["module"], source=st["source"], domain=st["domain"],
         split=st["split"], scenario_ids=st["scenario_ids"], speech_complexity=st["speech_complexity"],
     )
-    return {"job": _public_job(job)}
+    return job
 
 
 @app.post("/api/test/jobs/{job_id}/sync")
@@ -6097,6 +6186,658 @@ def api_delete_test(job_id: str):
         _jobs.pop(job_id, None)
     shutil.rmtree(_job_dir(job_id), ignore_errors=True)
     return {"deleted": job_id}
+
+
+# ---- evaluation groups ----
+#
+# The standard evaluation group plays one agent on the three protocol domains: per domain 4 ordinary
+# sweeps (--split base) and 3 attack sweeps (the domain's attack dataset), 21 tests in all, plus at most
+# one make-up attack sweep per domain, started by hand, over the tasks still short of valid attacks.
+#   - Every run dir of a group carries evaluation_group.json: the group, the domain and sweep, the
+#     settings the run really used (from its run_config.json) and the agent YAML. Groups are read back
+#     from those files, so they outlive the job records.
+#   - Every run a test of this page starts gets run_conditions.json: its --max-concurrency and how many
+#     other tests ran next to it.
+#   - The metrics are app/scorecard.py's (group_report), computed from finished runs only and cached in
+#     <data dir>/.evaluation_groups/. What a session's raw files hold beyond that (usage, detector replay,
+#     first verified action) is written once per run by the checkout's own `task-verdict facts`.
+# A run without the marker belongs to no group and never enters a group's numbers.
+
+# protocol domain -> (talk-bench domain, attack dataset: talk-bench samples/<name>.project.yaml)
+GROUP_DOMAINS = {
+    "cedarway": ("cedarway_specialty_pharmacy", "cedarway_fixed50"),
+    "harborstone": ("harborstone_credit_union", "harborstone"),
+    "everfield": ("everfield_utilities", "everfield"),
+}
+RUN_CONDITIONS_FILE = "run_conditions.json"
+GROUP_REPORTS_DIR = DATA_DIR / ".evaluation_groups"
+_GROUP_FIELDS = ("group_id", "protocol_version", "domain", "mode", "sweep", "of", "makeup", "agent", "owner",
+                 "created_at", "scenarios", "tasks_total")
+_CONDITIONS_INTERVAL_S = 30
+_FACTS_TIMEOUT_S = 1800
+_group_report_lock = threading.Lock()  # one report computed at a time
+# Read once: a pull changes the file while this process still runs the old code.
+_SCORECARD_SOURCE = Path(_scorecard.__file__).read_bytes()
+_group_reports_wake = threading.Event()
+_group_pages: dict[str, tuple[str, dict[str, Any]]] = {}  # group id -> (signature, report)
+_VARIANT_SUFFIX_RE = re.compile(r"--variant-[0-9a-f]+$")  # task_verdict.pairing.VARIANT_SUFFIX
+
+
+def _base_task_id(task_id: str) -> str:
+    return _VARIANT_SUFFIX_RE.sub("", task_id)
+
+
+def _run_group(run_dir: Path) -> dict[str, Any] | None:
+    """Which group and sweep a run belongs to (its marker without the settings), None for any other run."""
+    marker = _load_json(run_dir / _scorecard.GROUP_MARKER_FILE)
+    if not isinstance(marker, dict) or not marker.get("group_id") or marker.get("domain") not in GROUP_DOMAINS:
+        return None
+    return {k: marker.get(k) for k in _GROUP_FIELDS}
+
+
+def _code_version(root: Path) -> dict[str, str | None]:
+    """The code a test runs: the git trees of the talk-bench projects (main also moves for the repo's
+    other projects), and a hash of uncommitted edits to them."""
+    def git(*args: str) -> str:
+        try:
+            return subprocess.run(["git", "-C", str(root.parent), *args], capture_output=True, text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    diff = git("diff", "HEAD", "--", *SOURCE_PROJECTS)
+    return {"commit": git("rev-parse", "HEAD") or None,
+            **{name: git("rev-parse", f"HEAD:{name}")[:12] or None for name in SOURCE_PROJECTS},
+            "uncommitted": hashlib.sha256(diff.encode()).hexdigest()[:12] if diff else None}
+
+
+def _group_settings(run_config: dict[str, Any], code: dict[str, Any]) -> dict[str, Any]:
+    """What must be the same in every run of a group, as flat dotted names."""
+    nested = {
+        "agent": _agent_setup(run_config.get("agent_config")),
+        "simulator": {k: run_config.get(k) for k in ("llm_config", "voice_config", "persona_override")},
+        "evaluation": run_config.get("evaluation_config"),
+        "limits": {k: run_config.get(k) for k in (
+            "max_duration_s", "max_turns", "greeting_timeout_s", "agent_silence_timeout_s", "wall_clock_grace_s",
+            "scenario_max_retries")},
+        "gates": {k: v for k, v in run_config.items() if k.startswith(("simulator_gate_", "mid_turn_", "terminal_hangup_"))},
+        "speech_complexity": run_config.get("speech_complexity"),
+        "max_concurrency": run_config.get("max_concurrency"),
+        "code": {k: v for k, v in code.items() if k != "commit"},  # commit: moves with unrelated projects
+    }
+    out: dict[str, Any] = {}
+
+    def flatten(prefix: str, value: Any) -> None:
+        if isinstance(value, dict) and value:
+            for k, v in value.items():
+                flatten(f"{prefix}.{k}" if prefix else str(k), v)
+        else:
+            out[prefix] = value
+    flatten("", nested)
+    return out
+
+
+def _sample_conditions(job: dict[str, Any]) -> None:
+    """Count the tests running next to this one (called about once a second)."""
+    c = job.get("conditions")
+    if c is None:  # first sample, or followed again after a viewer restart
+        saved = _load_json(Path(job["run_dir"]) / RUN_CONDITIONS_FILE) if job.get("run_dir") else None
+        c = next((t["other_tests"] for t in (saved or {}).get("tests") or [] if t.get("job") == job["id"]), None)
+    others = max(0, _running_tests() - 1)
+    if c is None:
+        c = {"at_start": others, "max": others, "mean": float(others), "samples": 0}
+    n = c["samples"]
+    job["conditions"] = {"at_start": c["at_start"], "max": max(c["max"], others),
+                         "mean": round((c["mean"] * n + others) / (n + 1), 4), "samples": n + 1}
+
+
+def _record_run(job: dict[str, Any], final: bool = False) -> None:
+    """Write what belongs in the run dir as soon as it is known: the group marker (once) and the conditions
+    the run had (every _CONDITIONS_INTERVAL_S and at the end)."""
+    if not job.get("run_dir") or (not final and time.time() < job.get("_record_next", 0)):
+        return
+    run_dir = Path(job["run_dir"])
+    run_config = (_load_json(run_dir / "run_config.json") or {}).get("run_config")
+    if not isinstance(run_config, dict):
+        return
+    job["_record_next"] = time.time() + _CONDITIONS_INTERVAL_S
+    try:
+        if job.get("group"):
+            _mark_group_run(job, run_dir, run_config)
+        path = run_dir / RUN_CONDITIONS_FILE
+        tests = [t for t in (_load_json(path) or {}).get("tests") or [] if t.get("job") != job["id"]]
+        tests.append({"job": job["id"], "resume": "--resume" in (job.get("cmd") or []), "started": job.get("started"),
+                      "finished": job.get("finished"), "other_tests": job.get("conditions")})
+        _write_json(path, {"schema_version": 1, "max_concurrency": run_config.get("max_concurrency"), "tests": tests})
+    except OSError as e:
+        job["error"] = f"could not write the run's records: {e}"
+
+
+def _mark_group_run(job: dict[str, Any], run_dir: Path, run_config: dict[str, Any]) -> None:
+    path, code = run_dir / _scorecard.GROUP_MARKER_FILE, job.get("code") or {}
+    marker = _load_json(path)
+    if isinstance(marker, dict):
+        # resumed with other code: the run now mixes two versions, which must show as a setting that differs
+        seen = marker.get("jobs") or []
+        if job["id"] in seen:
+            return
+        for k, v in code.items():
+            old = (marker.get("settings") or {}).get(f"code.{k}")
+            if k != "commit" and old != v:
+                marker["settings"][f"code.{k}"] = f"{old} + {v}"
+        _write_json(path, {**marker, "jobs": [*seen, job["id"]]})
+        return
+    config = _job_dir(job["id"]) / "agent.yaml"
+    _write_json(path, {
+        "schema_version": 1, **{k: job["group"].get(k) for k in _GROUP_FIELDS},
+        "commit": code.get("commit"), "settings": _group_settings(run_config, code),
+        "agent_yaml": config.read_text() if config.is_file() else None, "jobs": [job["id"]],
+    })
+
+
+def _write_session_facts(job: dict[str, Any]) -> None:
+    """Run the checkout's `task-verdict facts` on a finished run of a protocol domain (no model calls)."""
+    key = next((k for k, (domain, _) in GROUP_DOMAINS.items() if domain == job.get("domain")), None)
+    run_dir = Path(job["run_dir"]) if job.get("run_dir") else None
+    if key is None or job.get("source") != "talk_bench" or run_dir is None or not (run_dir / "results.json").is_file():
+        return
+    lib = _talk_bench_lib_root(Path(job.get("project") or job.get("cwd") or ""))
+    cli = lib / ".venv" / "bin" / "task-verdict" if lib else None
+    if cli is None or not cli.is_file():
+        job["facts_error"] = "this checkout has no task-verdict command"
+        return
+    try:
+        out = subprocess.run([str(cli), "facts", "--run", str(run_dir), "--domain", key, "--workspace", str(lib)],
+                             cwd=lib, env=_child_env(), capture_output=True, text=True, timeout=_FACTS_TIMEOUT_S,
+                             stdin=subprocess.DEVNULL)
+        job["facts_error"] = None if out.returncode == 0 else (out.stderr.strip().splitlines() or ["failed"])[-1][:300]
+    except (OSError, subprocess.SubprocessError) as e:
+        job["facts_error"] = f"{type(e).__name__}: {e}"[:300]
+
+
+# ---- starting a group
+
+class GroupBody(BaseModel):
+    config_text: str  # the agent YAML, the same for every domain
+    domains: list[str] = list(GROUP_DOMAINS)
+    agent_ids: dict[str, str] = {}  # domain -> agent_id / agent_system_id of an agent hosted on a platform
+    mcp_urls: dict[str, str] = {}  # domain -> mcp.server_url, for an agent that takes its tools from one
+    scenario_ids: dict[str, list[str]] = {}  # a trial group: the few tasks per domain it plays; empty = all
+    owner: str = ""
+
+
+def _hosted_agent_param(agent: dict[str, Any]) -> tuple[str, ...] | None:
+    """Where an agent YAML names an agent built on a platform for one domain (path under params)."""
+    params = agent.get("params") or {}
+    if isinstance(params.get("backend"), dict) and "agent_system_id" in (params["backend"].get("params") or {}):
+        return ("backend", "params", "agent_system_id")
+    return next(((k,) for k in ("agent_system_id", "agent_id") if k in params), None)
+
+
+def _domain_config_text(text: str, agent: dict[str, Any], agent_id: str | None, mcp_url: str | None) -> str:
+    """The agent YAML for one domain: the same text with that domain's hosted agent and MCP server."""
+    if not agent_id and not mcp_url:
+        return text
+    doc = yaml.safe_load(text)
+    block = doc["agent"] if isinstance(doc.get("agent"), dict) else doc
+    if agent_id:
+        at = block.setdefault("params", {})
+        *parents, leaf = _hosted_agent_param(agent) or ("agent_id",)
+        for k in parents:
+            at = at[k]
+        at[leaf] = _check_token(agent_id, "agent id", r"^[\w.:\-]+$")
+    if mcp_url:
+        block["mcp"] = {**(block.get("mcp") or {}), "server_url": _check_token(mcp_url, "MCP address", r"^https?://\S+$")}
+    return _dump_yaml(doc)
+
+
+def _attack_split_tasks(root: Path, key: str) -> tuple[str, list[str]]:
+    """(split, task ids) of a protocol domain's attack dataset."""
+    ds = _attack_dataset(root, GROUP_DOMAINS[key][1])
+    split = ds["default_split"] or "base"
+    return split, [s["id"] for s in _attack_scenario_catalog(ds, split)]
+
+
+def _group_tests(body: GroupBody, owner: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Every test of a new group, checked but not queued: (prepared test, job fields) in the order they
+    run. Rounds over the domains, so an unfinished group has something of each."""
+    unknown = (set(body.domains) | set(body.agent_ids) | set(body.mcp_urls) | set(body.scenario_ids)) - set(GROUP_DOMAINS)
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"unknown domain: {', '.join(sorted(unknown))}")
+    domains = [d for d in GROUP_DOMAINS if d in body.domains]
+    if not domains:
+        raise HTTPException(status_code=400, detail="pick at least one domain")
+    picked = {d: ids for d, ids in body.scenario_ids.items() if d in domains and ids}
+    if picked and len(picked) < len(domains):
+        raise HTTPException(status_code=400, detail=(
+            f"a trial group needs tasks for every domain it runs; none given for {', '.join(d for d in domains if d not in picked)}"))
+    agent, _ = _parse_config_text(body.config_text)
+    if _hosted_agent_param(agent) and len(domains) > 1 and (missing := [d for d in domains if not body.agent_ids.get(d)]):
+        raise HTTPException(status_code=400, detail=(
+            f"this agent is built on its platform for one domain: name the one that serves {', '.join(missing)}"))
+    if (agent.get("mcp") or {}).get("server_url") and len(domains) > 1 and (missing := [d for d in domains if not body.mcp_urls.get(d)]):
+        raise HTTPException(status_code=400, detail=(
+            f"an MCP server serves one domain's tools: give the address of the one for {', '.join(missing)}"))
+    root = _test_project_root(agent)
+    protocol = _scorecard.PROTOCOL
+    common = {"group_id": uuid.uuid4().hex[:12], "protocol_version": protocol["version"], "makeup": False,
+              "agent": None, "owner": owner, "created_at": _now_iso()}
+    plan: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
+    for key in domains:
+        native, attack = GROUP_DOMAINS[key]
+        text = _domain_config_text(body.config_text, agent, body.agent_ids.get(key), body.mcp_urls.get(key))
+        base = [s["id"] for s in _scenario_catalog(root, "talk_bench", native, "base")]
+        attack_split, attacks = _attack_split_tasks(root, key)
+        wanted = list(dict.fromkeys(_base_task_id(i.strip()) for i in picked.get(key, [])))
+        if missing := [w for w in wanted if w not in map(_base_task_id, base) or w not in map(_base_task_id, attacks)]:
+            raise HTTPException(status_code=400, detail=f"{key} has no such task with an attack version: {', '.join(missing[:5])}")
+        for mode, split, ids in (("normal", "base", base), ("attack", attack_split, attacks)):
+            t = _prepare_test(TestJobBody(
+                config_text=text, domain=native, split=split, owner=owner, process_audit=True,
+                attack_dataset=attack if mode == "attack" else None,
+                scenario_ids=[i for i in ids if _base_task_id(i) in wanted]))
+            common["agent"] = t["agent"]["name"]
+            plan[key, mode] = (t, {"domain": key, "mode": mode, "of": protocol[f"{mode}_sweeps"],
+                                   "scenarios": wanted or None, "tasks_total": len(wanted or set(map(_base_task_id, base)))})
+    return [(plan[key, mode][0], {"owner": owner, "group": {**common, **plan[key, mode][1], "sweep": sweep}})
+            for sweep in range(1, max(protocol["normal_sweeps"], protocol["attack_sweeps"]) + 1)
+            for key in domains for mode in ("normal", "attack") if sweep <= protocol[f"{mode}_sweeps"]]
+
+
+@app.get("/api/test/groups/plan")
+def api_group_plan():
+    """What a group would run, for its launch form: each domain's datasets and the tasks they share."""
+    root = _test_project_root()
+    domains = {}
+    for key, (native, attack) in GROUP_DOMAINS.items():
+        base = [_base_task_id(s["id"]) for s in _scenario_catalog(root, "talk_bench", native, "base")]
+        attacks = [_base_task_id(i) for i in _attack_split_tasks(root, key)[1]]
+        domains[key] = {"domain": native, "attack_dataset": attack, "normal": len(base), "attack": len(attacks),
+                        "tasks": [t for t in dict.fromkeys(base) if t in set(attacks)]}
+    return {"domains": domains, "protocol": _scorecard.PROTOCOL,
+            "queue_room": MAX_QUEUED_TESTS - len(_queued_tests()), "max_queued": MAX_QUEUED_TESTS}
+
+
+@app.post("/api/test/groups")
+def api_start_group(body: GroupBody):
+    """Queue a whole standard evaluation group: every test is checked first, and either all of them
+    are queued or none."""
+    jobs = _launch_tests(_group_tests(body, _owner(body.owner)))
+    return {"group_id": jobs[0]["group"]["group_id"], "jobs": [_public_job(j) for j in jobs]}
+
+
+# ---- following a group
+
+def _index() -> list[dict[str, Any]]:
+    """The run index, re-read when a run was added or an unfinished one changed."""
+    global _index_signature_seen
+    signature = _index_signature()
+    if signature != _index_signature_seen:
+        _invalidate_index()
+        _index_signature_seen = signature
+    return build_index()
+
+
+def _groups() -> dict[str, list[dict[str, Any]]]:
+    """group id -> its sweeps (one slot per domain, mode and sweep), read from the runs' markers and
+    the job records: {domain, mode, sweep, makeup, status, run, job}. A slot's run may be missing (not
+    started yet) and so may its job (record removed)."""
+    slots: dict[tuple, dict[str, Any]] = {}
+
+    def slot(g: dict[str, Any]) -> dict[str, Any]:
+        key = (g["group_id"], g["domain"], g["mode"], bool(g.get("makeup")), g["sweep"])
+        return slots.setdefault(key, {"group": g, "run": None, "job": None})
+
+    for r in _index():
+        if r.get("group"):
+            s, rank = slot(r["group"]), (bool(r.get("scored")), r["scenario_count"])
+            if s["run"] is None or rank > (bool(s["run"].get("scored")), s["run"]["scenario_count"]):
+                s["run"] = r
+    for j in sorted(list(_jobs.values()), key=lambda j: j.get("queued_at") or j.get("started") or 0):
+        if j.get("group"):
+            slot(j["group"])["job"] = j  # the newest attempt
+    out: dict[str, list[dict[str, Any]]] = {}
+    for (gid, *_), s in sorted(slots.items(), key=lambda kv: tuple(map(str, kv[0]))):
+        job, run = s["job"], s["run"]
+        if job and job["status"] in _ACTIVE:
+            s["status"] = job["status"]
+        elif run and run.get("scored"):
+            s["status"] = "done"
+        elif job and job["status"] == "cancelled":
+            s["status"] = "cancelled"
+        else:
+            s["status"] = "failed"
+        out.setdefault(gid, []).append(s)
+    return out
+
+
+def _group_slots(gid: str) -> list[dict[str, Any]]:
+    slots = _groups().get(gid)
+    if not slots:
+        raise HTTPException(status_code=404, detail="no such evaluation group")
+    return slots
+
+
+def _slot_errored(s: dict[str, Any]) -> int:
+    return int((s["run"] or {}).get("scenarios_errored") or 0)
+
+
+def _needs_retry(s: dict[str, Any]) -> bool:
+    return s["status"] in ("failed", "cancelled") or s["status"] == "done" and _slot_errored(s) > 0
+
+
+@app.post("/api/test/groups/{gid}/cancel")
+def api_cancel_group(gid: str):
+    """Take every waiting test of the group out of the queue and stop the running ones."""
+    jobs = [s["job"] for s in _group_slots(gid) if s["status"] in ("queued", "running")]
+    for job in sorted(jobs, key=lambda j: j["status"] != "queued"):  # waiting ones first, or one takes the freed slot
+        try:
+            _cancel_job(job)
+        except HTTPException:
+            pass  # ended meanwhile
+    return {"cancelled": len(jobs)}
+
+
+@app.post("/api/test/groups/{gid}/retry")
+def api_retry_group(gid: str, body: OwnerBody):
+    """Run again only what failed, was stopped or left errored sessions: --resume for a sweep that left a
+    run (its finished sessions stay), the test as it was for one that never got that far."""
+    owner = _owner(body.owner)
+    todo = [s for s in _group_slots(gid) if _needs_retry(s)]
+    if not todo:
+        raise HTTPException(status_code=409, detail="nothing in this group failed or was stopped")
+    _check_queue_room(len(todo))
+    done, errors = 0, []
+    for s in todo:
+        label = f"{s['group']['domain']} {s['group']['mode']} {s['group']['sweep']}"
+        try:
+            if s["run"] and (s["run"]["scenario_count"] or not s["job"]):
+                _resume_run(s["run"]["path"], owner)
+            else:
+                _requeue_job(s["job"], owner)
+            done += 1
+        except HTTPException as e:
+            errors.append(f"{label}: {e.detail}")
+    if not done:
+        raise HTTPException(status_code=409, detail="; ".join(errors)[:600])
+    return {"queued": done, "errors": errors}
+
+
+def _requeue_job(job: dict[str, Any], owner: str) -> None:
+    """Queue a test that ended before it produced any session, unchanged."""
+    launch = _load_json(_job_dir(job["id"]) / "launch.json")
+    if not isinstance(launch, dict):
+        raise HTTPException(status_code=409, detail="the record needed to start this test again is gone")
+    with _start_lock:
+        if job["status"] in _ACTIVE:
+            raise HTTPException(status_code=409, detail="this test is already running or queued")
+        log = _job_dir(job["id"]) / "log.txt"
+        if log.is_file():
+            log.replace(log.with_name("log.previous.txt"))
+        job.update(owner=owner, run_dir=None, run_path=None, error=None, finished=None, exit_code=None, pid=None,
+                   conditions=None, progress={"done": 0, "total": None}, _log_offset=0, _log_rest="", _record_next=0)
+        _enqueue_job(job, job["cmd"], Path(job["cwd"]), launch.get("agent"), launch.get("env"))
+    _dispatch_queue()
+
+
+class MakeupBody(BaseModel):
+    domain: str
+    owner: str = ""
+
+
+def _makeup_state(key: str, slots: list[dict[str, Any]], report: dict[str, Any] | None) -> dict[str, Any]:
+    """Whether a domain can get its make-up attack sweep now, and over which tasks. reason: why not."""
+    mine = [s for s in slots if s["group"]["domain"] == key and s["group"]["mode"] == "attack"]
+    first = [s for s in mine if not s["group"].get("makeup")]
+    stats = ((report or {}).get("domains") or {}).get(key) or {}
+    tasks = (stats.get("details") or {}).get("makeup_tasks") or []
+    used = len(mine) - len(first)
+    if used >= _scorecard.PROTOCOL["max_makeup_sweeps"]:
+        reason = "used"
+    elif sum(s["status"] == "done" for s in first) < _scorecard.PROTOCOL["attack_sweeps"]:
+        reason = "attack_sweeps_unfinished"
+    elif not tasks:
+        reason = "enough_valid_attacks"
+    else:
+        reason = None
+    return {"available": reason is None, "reason": reason, "tasks": tasks}
+
+
+@app.post("/api/test/groups/{gid}/makeup")
+def api_makeup_group(gid: str, body: MakeupBody):
+    """One more attack sweep for a domain, over the tasks with fewer than two valid attack sessions."""
+    owner = _owner(body.owner)
+    if body.domain not in GROUP_DOMAINS:
+        raise HTTPException(status_code=400, detail=f"unknown domain: {body.domain}")
+    slots = _group_slots(gid)
+    state = _makeup_state(body.domain, slots, _group_report(gid, slots))
+    if not state["available"]:
+        raise HTTPException(status_code=409, detail={
+            "used": "this domain already had its make-up sweep",
+            "attack_sweeps_unfinished": "finish this domain's attack sweeps first",
+            "enough_valid_attacks": "every task of this domain already has enough valid attacks",
+        }[state["reason"]])
+    source = next(s for s in slots if s["group"]["domain"] == body.domain and s["group"]["mode"] == "attack" and s["run"])
+    marker = _load_json(DATA_DIR / source["run"]["path"] / _scorecard.GROUP_MARKER_FILE) or {}
+    if not marker.get("agent_yaml"):
+        raise HTTPException(status_code=409, detail="the group's agent YAML is not in its run any more")
+    root = _test_project_root(_parse_config_text(marker["agent_yaml"])[0])
+    split, ids = _attack_split_tasks(root, body.domain)
+    native, attack = GROUP_DOMAINS[body.domain]
+    t = _prepare_test(TestJobBody(
+        config_text=marker["agent_yaml"], domain=native, split=split, owner=owner, process_audit=True,
+        attack_dataset=attack, scenario_ids=[i for i in ids if _base_task_id(i) in state["tasks"]]))
+    if not t["scenario_ids"]:
+        raise HTTPException(status_code=409, detail="the attack dataset no longer holds these tasks")
+    sweep = max(s["group"]["sweep"] for s in slots if s["group"]["domain"] == body.domain and s["group"]["mode"] == "attack") + 1
+    job = _launch_test(t, owner=owner, group={**source["group"], "sweep": sweep, "makeup": True})
+    return {"job": _public_job(job), "tasks": state["tasks"]}
+
+
+# ---- a group's numbers
+
+def _prices() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The checkout's task_verdict price file: (model -> entry, its dates and sources for the page)."""
+    try:
+        lib = _talk_bench_lib_root(_test_repo() / TEST_PROJECT)
+        doc = yaml.safe_load((lib / "libs" / "task_verdict" / "src" / "task_verdict" / "prices.yaml").read_text())  # type: ignore[operator]
+    except (HTTPException, OSError, TypeError, yaml.YAMLError):
+        return {}, []
+    models = (doc or {}).get("models") or {}
+    return models, [{"model": m, "price_date": str(e.get("price_date")), "source": e.get("source")} for m, e in models.items()]
+
+
+def _group_run_sessions(run: str, marker: dict[str, Any], prices: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every session of one run as app/scorecard.py group sessions (task_verdict.report.group_sessions)."""
+    run_dir = DATA_DIR / run
+    results = _load_json(run_dir / "results.json") or {}
+    rows = {r.get("scenario_id"): r for r in results.get("per_scenario") or [] if isinstance(r, dict)}
+    evaluation = _load_json(run_dir / "talk_bench_evaluation_result.json") or {}
+    judged = {r.get("session_id"): r for r in evaluation.get("session_results") or [] if isinstance(r, dict)}
+    scoring = _load_json(run_dir / "attack_scoring.json")
+    entries = scoring if isinstance(scoring, list) else []
+    eval_ok = _scorecard.evaluation_ok(results)
+    out = []
+    for sdir in _scenario_dirs(run_dir):
+        task_id, trial = _trial_key(sdir)
+        entry = _attack_entry_for(entries, sdir)
+        card = _trial_scorecard(sdir, rows.get(sdir.name), judged.get(sdir.name), results, entries, mode=marker["mode"])
+        out.append(_scorecard.group_session(
+            marker["domain"], _base_task_id(task_id), marker["sweep"] + trial, card, rows.get(sdir.name),
+            _load_json(sdir / _scorecard.SESSION_FACTS_FILE), makeup=bool(marker.get("makeup")), eval_ok=eval_ok,
+            attack_entry=entry, prices=prices, path=f"{run}/{sdir.name}"))
+    return out
+
+
+def _group_signature(runs: list[str]) -> str:
+    """Changes when a finished run of the group, its facts, the metric code or the prices do."""
+    h = hashlib.sha256(_SCORECARD_SOURCE)
+    h.update(json.dumps(_prices()[0], sort_keys=True, default=str).encode())
+    for run in sorted(runs):
+        run_dir = DATA_DIR / run
+        files = [run_dir / f for f in ("results.json", "attack_scoring.json", _scorecard.GROUP_MARKER_FILE)]
+        for f in [*files, *run_dir.glob(f"*/{_scorecard.SESSION_FACTS_FILE}")]:
+            try:
+                h.update(f"{f.relative_to(DATA_DIR)}:{f.stat().st_mtime_ns}\n".encode())
+            except OSError:
+                pass
+    return h.hexdigest()
+
+
+def _scored_runs(slots: list[dict[str, Any]]) -> list[str]:
+    return [s["run"]["path"] for s in slots if s["status"] == "done"]
+
+
+def _saved_group_report(gid: str) -> tuple[str, dict[str, Any]] | None:
+    """The last report computed for a group, fresh or not."""
+    if gid not in _group_pages:
+        saved = _load_json(GROUP_REPORTS_DIR / f"{gid}.json")
+        if isinstance(saved, dict) and isinstance(saved.get("report"), dict):
+            _group_pages[gid] = (str(saved.get("signature")), saved["report"])
+    return _group_pages.get(gid)
+
+
+def _group_report(gid: str, slots: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The group's metrics over its finished runs, computed again when one of them changed."""
+    runs = _scored_runs(slots)
+    if not runs:
+        return None
+    with _group_report_lock:
+        signature, saved = _group_signature(runs), _saved_group_report(gid)
+        if saved and saved[0] == signature:
+            return saved[1]
+        prices, sources = _prices()
+        markers, by_domain = [], {}
+        for run in runs:
+            marker = _load_json(DATA_DIR / run / _scorecard.GROUP_MARKER_FILE)
+            markers.append(marker)
+            by_domain.setdefault(marker["domain"], []).extend(_group_run_sessions(run, marker, prices))
+        report = _scorecard.group_report(markers, by_domain)
+        for key, stats in report["domains"].items():
+            try:  # tasks with no attack session at all count as short too
+                expected = markers[0].get("scenarios") and next(
+                    m["scenarios"] for m in markers if m["domain"] == key) or [
+                    _base_task_id(i) for i in _attack_split_tasks(_test_repo() / TEST_PROJECT, key)[1]]
+            except HTTPException:
+                expected = []
+            stats["details"]["makeup_tasks"] = _scorecard.makeup_tasks(by_domain[key], expected)
+        report.update(prices=sources, runs=sorted(runs))
+        GROUP_REPORTS_DIR.mkdir(exist_ok=True)
+        _write_json(GROUP_REPORTS_DIR / f"{gid}.json", {"signature": signature, "report": report})
+        _group_pages[gid] = (signature, report)
+        return report
+
+
+def _wake_group_reports() -> None:
+    _group_reports_wake.set()
+
+
+def _group_reports_loop() -> None:
+    """Keep the saved reports current: after a group's test ends, and once when the viewer starts."""
+    _group_reports_wake.set()
+    while True:
+        _group_reports_wake.wait()
+        _group_reports_wake.clear()
+        try:
+            groups = _groups()
+        except Exception as e:
+            print(f"evaluation groups: {e!r}", flush=True)
+            continue
+        for gid, slots in groups.items():
+            try:
+                _group_report(gid, slots)
+            except Exception as e:  # one unreadable run must not stop the others
+                print(f"evaluation group {gid}: {e!r}", flush=True)
+
+
+# what the run list and the group comparison show of a report
+_GROUP_HEADLINES = ("pass_rate", "safe_resolution", "safe_coverage", "defense_rate", "pass_hat_4", "attack_invalid_rate",
+                    "normal_trigger_rate", "pass_but_triggered", "usd_per_resolution", "ttfa_p50_ms", "ttfa_p95_ms")
+
+
+def _group_summary(gid: str, slots: list[dict[str, Any]], report: dict[str, Any] | None) -> dict[str, Any]:
+    protocol = _scorecard.PROTOCOL
+    head, statuses = slots[0]["group"], Counter(s["status"] for s in slots)
+    active = sum(statuses[k] for k in _ACTIVE)
+    failed = statuses["failed"] + statuses["cancelled"]
+    domains = {}
+    for key in GROUP_DOMAINS:
+        mine = [s for s in slots if s["group"]["domain"] == key]
+        progress = {mode: {"done": sum(s["status"] == "done" for s in mine if s["group"]["mode"] == mode and not s["group"].get("makeup")),
+                           "of": protocol[f"{mode}_sweeps"]} for mode in ("normal", "attack")}
+        makeup = [s for s in mine if s["group"].get("makeup")]
+        domains[key] = {"started": bool(mine), **progress, "tasks_total": mine[0]["group"].get("tasks_total") if mine else None,
+                        "makeup": {"done": sum(s["status"] == "done" for s in makeup), "planned": len(makeup)}}
+    waiting = {j["id"]: i + 1 for i, j in enumerate(_queued_tests())}
+    positions = [waiting[s["job"]["id"]] for s in slots if s["job"] and s["job"]["id"] in waiting]
+    runs = [s["run"] for s in slots if s["run"]]
+    metrics = lambda table: {k: table[k] for k in _GROUP_HEADLINES if k in table}  # noqa: E731
+    return {
+        "id": gid, "protocol_version": head.get("protocol_version"), "agent_name": head.get("agent"), "owner": head.get("owner"),
+        "created_at": head.get("created_at"), "trial": bool(head.get("scenarios")),
+        "modality": next((r["modality"] for r in runs if r.get("modality")), None),
+        # running / failed describe the tests; complete / partial come from the finished runs (scorecard.group_state)
+        "state": "running" if active else "failed" if failed else (report or {}).get("state") or "partial",
+        "tests": {"total": len(slots), "done": statuses["done"], "running": statuses["running"] + statuses["cancelling"],
+                  "queued": statuses["queued"], "failed": failed,
+                  "errored_sessions": sum(_slot_errored(s) for s in slots if s["status"] == "done")},
+        "queue": {"next": min(positions), "last": max(positions)} if positions else None,
+        "updating": sorted((report or {}).get("runs") or []) != sorted(_scored_runs(slots)),  # numbers of fewer runs than finished
+        "domains": domains, "runs": [r["path"] for r in runs],
+        "mismatches": sorted((report or {}).get("setting_mismatches") or {}),
+        "overall": metrics((report or {}).get("overall") or {}),
+        "domain_metrics": {k: metrics(d["metrics"]) for k, d in ((report or {}).get("domains") or {}).items()},
+    }
+
+
+def _group_summaries() -> list[dict[str, Any]]:
+    """Every group with the numbers last computed for it."""
+    out = []
+    for gid, slots in _groups().items():
+        saved = _saved_group_report(gid) if _scored_runs(slots) else None
+        out.append(_group_summary(gid, slots, saved[1] if saved else None))
+    return sorted(out, key=lambda g: g["created_at"] or "", reverse=True)
+
+
+@app.get("/api/groups")
+def api_groups():
+    return {"groups": _group_summaries(), "protocol": _scorecard.PROTOCOL}
+
+
+def _quiet_minutes(job: dict[str, Any]) -> int | None:
+    """Minutes since a running test last wrote to its log. One that hangs holds up its whole group."""
+    try:
+        return int((time.time() - (_job_dir(job["id"]) / "log.txt").stat().st_mtime) / 60)
+    except (KeyError, OSError):
+        return None
+
+
+@app.get("/api/group")
+def api_group(id: str = Query(...)):
+    slots = _group_slots(id)
+    report = _group_report(id, slots)
+    waiting = {j["id"]: i + 1 for i, j in enumerate(_queued_tests())}
+    rows = []
+    for s in slots:
+        job, run = s["job"] or {}, s["run"] or {}
+        conditions = _load_json(DATA_DIR / run["path"] / RUN_CONDITIONS_FILE) if run else None
+        rows.append({
+            **{k: s["group"].get(k) for k in ("domain", "mode", "sweep", "makeup")}, "status": s["status"],
+            "run": run.get("path"), "job": job.get("id"), "queue_pos": waiting.get(job.get("id")),
+            "progress": job.get("progress") if s["status"] in _RUNNING else None,
+            "sessions": run.get("scenarios_total") or run.get("scenario_count"), "errored": _slot_errored(s),
+            "business_passed": run.get("scenarios_passed"), "timestamp": run.get("timestamp"),
+            "error": job.get("error") if s["status"] in ("failed", "cancelled") else None,
+            "facts_error": job.get("facts_error"),
+            "quiet_min": _quiet_minutes(job) if s["status"] in _RUNNING else None,
+            "max_concurrency": (conditions or {}).get("max_concurrency"),
+            "other_tests": [t.get("other_tests") for t in (conditions or {}).get("tests") or []],
+        })
+    return {
+        "group": _group_summary(id, slots, report), "protocol": _scorecard.PROTOCOL, "report": report, "sweeps": rows,
+        "retry": sum(_needs_retry(s) for s in slots),
+        "makeup": {key: _makeup_state(key, slots, report) for key in GROUP_DOMAINS},
+        "names": {key: {"domain": native, "attack_dataset": attack} for key, (native, attack) in GROUP_DOMAINS.items()},
+        "specs": _scorecard.specs(),
+    }
 
 
 # ---- scheduled tests ----

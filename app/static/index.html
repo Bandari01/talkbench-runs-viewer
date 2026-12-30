@@ -295,6 +295,56 @@
   .sc-dist td { padding: 5px 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .sc-dist td.sc-null { white-space: normal; }
   .sc-dist tr.sc-group td { font-weight: 600; color: var(--fg); background: var(--surface-2); padding: 6px 10px; }
+  /* ---------- evaluation groups ---------- */
+  .gd-k { color: var(--muted); font-weight: 400; }
+  .group-name { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; font-size: 12.5px; }
+  .group-name .run-link { display: inline; font-size: 14px; }
+  .more-chev.group-toggle { padding: 2px; margin: 0 -2px 0 -4px; }
+  .more-chev.group-toggle svg { width: 16px; height: 16px; transform: rotate(-90deg); }
+  .more-chev.group-toggle.open svg { transform: none; }
+  .group-domains { flex-wrap: wrap; gap: 2px 14px; }
+  .group-domains b { font-weight: 500; color: var(--fg-soft); font-variant-numeric: tabular-nums; }
+  .group-heads { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .table-card tbody tr.group-domain, .table-card tbody tr.group-domain:hover { background: var(--surface-2); }
+  .group-domain td { padding-block: 6px; font-size: 12.5px; }
+  .group-run .run-cell { padding-left: 26px; }
+  .group-sweep { float: right; margin-left: 10px; font-size: 12px; color: var(--fg-soft); }
+  #jobsTable .group-run .jc-status { padding-left: 26px; }
+  .old-proto { flex: none; padding: 0 6px; border: 1px solid var(--border); border-radius: 5px; font-size: 11px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+  .group-meta { margin-top: 4px; font-size: 12.5px; }
+  #groupPage .navbtn { display: inline-flex; align-items: center; gap: 6px; }
+  #groupPage .navbtn svg { width: 14px; height: 14px; flex: none; opacity: .75; }
+  .group-filter { padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--fg); font: inherit; font-size: 12.5px; }
+  .gm-table { font-size: 13px; }
+  .gm-table tbody th { position: static; width: 25%; min-width: 150px; font-weight: 400; font-size: 13px; color: var(--fg-soft); text-align: left; vertical-align: top; white-space: normal; text-transform: none; letter-spacing: 0; background: none; box-shadow: none; border-bottom: 1px solid var(--border-soft); }
+  .gm-table tbody th[title] { cursor: help; }
+  .gm-table td { vertical-align: top; font-variant-numeric: tabular-nums; }
+  .gm-table tr.sc-group td { font-weight: 600; background: var(--surface-2); padding-block: 6px; }
+  .gm-table thead th { white-space: normal; }
+  .gm-prog { margin-top: 2px; font-size: 11.5px; font-weight: 400; color: var(--muted); text-transform: none; letter-spacing: 0; }
+  .gm-v { margin-right: 8px; font-weight: 600; }
+  .gm-d { font-size: 12px; color: var(--muted); }
+  .gm-ci { display: block; font-size: 12px; color: var(--muted); }
+  .gm-null { font-size: 12px; color: var(--muted); }
+  .gm-list { font-size: 12px; }
+  .gm-foot { margin: 0; padding: 10px 16px 12px; border-top: 1px solid var(--border-soft); max-width: 110ch; }
+  .cost-m { font-size: 12px; margin-bottom: 4px; }
+  .cost-m .mono { color: var(--muted); }
+  /* 0–100%: the 95% interval as a band, the value as a tick; the numbers always stand beside it */
+  .ci-track { position: relative; display: block; height: 6px; margin: 6px 0 4px; border-radius: 3px; background: var(--surface-3); }
+  .ci-track i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: color-mix(in srgb, var(--link) 45%, var(--surface)); }
+  .ci-track b { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--link); }
+  .group-sweeps td > .gs-head { white-space: normal; }
+  .gs-head { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; font-weight: 400; }
+  .gs-head > span:first-child { font-weight: 600; }
+  .group-sweeps > summary h3, #groupTaskPart > details > summary h3 { display: inline; margin: 0; }
+  .group-sweeps .table-wrap { margin-top: 12px; }
+  .badge.trial { padding: 0 7px; font-size: 11px; }
+  .group-tasks td { vertical-align: top; white-space: normal; }
+  .group-tasks td:is(:first-child, .nowrap) { white-space: nowrap; }
+  .cg-table td { min-width: 128px; }
+  .cg-table td:first-child { min-width: 210px; }
+  .cg-doms { display: grid; gap: 1px; margin-top: 5px; font-size: 12px; color: var(--fg-soft); }
   .badge.live { background: var(--pass-bg); color: var(--pass); border-color: var(--pass-border); animation: livePulse 1.6s ease-in-out infinite; }
   @keyframes livePulse { 50% { opacity: .55; } }
   @media (prefers-reduced-motion: reduce) { .badge.live { animation: none; } }
@@ -1140,6 +1190,11 @@
     display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: none; border-radius: 50%;
     background: var(--primary); color: var(--primary-fg); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums;
   }
+  .gf-domains { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 14px; }
+  .gf-domain { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+  .gf-domain.off { background: var(--surface-2); }
+  .gf-domain .gm-d { overflow-wrap: anywhere; line-height: 1.5; }
+  .gf-pick { display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
   .sched-form { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
 
   /* ---------- motion: opacity / transform only, one easing curve (--ease-out) ---------- */
@@ -1404,6 +1459,7 @@ const ICONS = {
   x: svgIcon('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
   pencil: svgIcon('<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>'),
   user: svgIcon('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>'),
+  layers: svgIcon('<path d="M12 3 3 8l9 5 9-5z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 17 9 5 9-5"/>'),
   more: svgIcon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
   upload: svgIcon('<path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M20 15v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4"/>'),
   external: svgIcon('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'),
@@ -1739,6 +1795,7 @@ async function loadRuns() {
     STARS = new Set(d.stars || []);
     NOTES = d.notes || {};
     LIVE = new Set(d.live || []);
+    GROUPS = d.groups || [];
     LLM_MODEL = d.llm_model || '';
   }
   return RUNS;
@@ -1773,11 +1830,13 @@ const userSimTag = engine => engine === 'tau2'
   ? '<span class="mode-tag" style="margin-left:6px" title="Caller simulated by tau2-bench’s native user simulator">τ² user</span>'
   : '';
 
+// over the list's items: {run} or {group, runs, forced}
 const runSorters = {
-  timestamp: r => r.timestamp || '',
-  run_name: r => r.run_name || '',
-  scenarios: r => r.has_results ? r.scenarios_passed / Math.max(1, r.scenarios_total) : null,
-  eval_final: r => r.eval_final,
+  timestamp: i => i.group ? groupTime(i.group) : i.run.timestamp || '',
+  run_name: i => i.group ? i.group.agent_name || '' : i.run.run_name || '',
+  scenarios: i => i.group ? i.group.overall?.pass_rate?.value ?? null
+    : i.run.has_results ? i.run.scenarios_passed / Math.max(1, i.run.scenarios_total) : null,
+  eval_final: i => i.group ? null : i.run.eval_final,
 };
 
 function sortRows(rows, sorters, key, dir) {
@@ -1798,22 +1857,41 @@ const sortableTh = (key, label, state, cls = '') => {
     aria-sort="${active ? (state.dir > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" class="th-sort">${label}<span class="sort-ind" aria-hidden="true"></span></button></th>`;
 };
 
+// a run whose evaluation group is hidden is hidden with it
+const isHidden = r => HIDDEN.has(r.path) || !!r.group && HIDDEN.has(groupPath(r.group.group_id));
+
+// The list's items: a run on its own, or a whole evaluation group with the runs of it this view shows.
+// Search, filters, stars and hiding work on both: a group that fits is shown whole; when only some of
+// its runs fit, it is shown unfolded with just those ("forced").
 function filteredRuns() {
-  const runs = RUNS || [];
-  const hiddenRuns = runs.filter(r => HIDDEN.has(r.path));
-  const pool = listState.view === 'hidden' ? hiddenRuns : runs.filter(r => !HIDDEN.has(r.path));
-  return {
-    hiddenCount: hiddenRuns.length,
-    pool,
-    rows: pool.filter(r =>
-      (listState.view !== 'starred' || STARS.has(r.path)) &&
-      (!listState.agent_name || agentGroup(r.agent_name) === listState.agent_name) &&
-      (!listState.modality || r.modality === listState.modality) &&
-      (!listState.q || r.run_name.toLowerCase().includes(listState.q)
-        || (r.agent_name || '').toLowerCase().includes(listState.q)
-        || (r.agent_system_name || '').toLowerCase().includes(listState.q)
-        || (NOTES[r.path] || '').toLowerCase().includes(listState.q))),
-  };
+  const runs = RUNS || [], q = listState.q, hiddenView = listState.view === 'hidden', starredView = listState.view === 'starred';
+  const members = new Map(GROUPS.map(g => [g.id, []]));
+  const picked = x => (!listState.agent_name || agentGroup(x.agent_name) === listState.agent_name)
+    && (!listState.modality || x.modality === listState.modality);
+  const fits = r => (!starredView || STARS.has(r.path)) && picked(r)
+    && (!q || [r.run_name, r.agent_name, r.agent_system_name, NOTES[r.path]].some(t => (t || '').toLowerCase().includes(q)));
+  const pool = [], rows = [];
+  let hiddenCount = 0;
+  for (const r of runs) {
+    const mine = members.get(r.group?.group_id);
+    if (mine) { mine.push(r); continue; }
+    if (HIDDEN.has(r.path)) hiddenCount++;
+    if (HIDDEN.has(r.path) !== hiddenView) continue;
+    pool.push(r);
+    if (fits(r)) rows.push({ run: r });
+  }
+  for (const g of GROUPS) {
+    const path = groupPath(g.id), hidden = HIDDEN.has(path), all = members.get(g.id);
+    const hiddenRuns = all.filter(r => HIDDEN.has(r.path));
+    hiddenCount += hidden ? 1 : hiddenRuns.length;
+    const inView = hidden ? (hiddenView ? all : []) : hiddenView ? hiddenRuns : all.filter(r => !HIDDEN.has(r.path));
+    if (hidden ? !hiddenView : hiddenView && !inView.length) continue;
+    pool.push(g);
+    const whole = hidden === hiddenView && (!starredView || STARS.has(path)) && picked(g) && (!q || groupSearchText(g).includes(q));
+    const shown = whole ? inView : inView.filter(fits);
+    if (whole || shown.length) rows.push({ group: g, runs: shown, forced: !whole });
+  }
+  return { hiddenCount, pool, rows };
 }
 
 const copyNameBtn = name => `<button class="copy-run-name" type="button" data-run-name="${esc(name)}"
@@ -1838,20 +1916,22 @@ const runNameHTML = (r, href) => {
   ].filter(Boolean).map(esc).join(' · ');
   return `<a class="row-link run-link" href="${href}" title="${esc(name)}">${esc(own ? agent : config)}${agentSysHTML(r)}</a>`
     + `<span class="run-sub">${r.modality ? `<span class="mode-ic" title="${modalityLabel(r.modality)}" aria-label="${modalityLabel(r.modality)}">${r.modality === 'voice' ? ICONS.mic : ICONS.chat}</span>` : ''}${sub}${
-      r.user_simulator === 'tau2' ? ' · <span title="Caller simulated by tau2-bench’s native user simulator">τ² user</span>' : ''}</span>`;
+      r.user_simulator === 'tau2' ? ' · <span title="Caller simulated by tau2-bench’s native user simulator">τ² user</span>' : ''}${
+      r.legacy ? ` <span class="old-proto" title="${L('标准评测组之前的运行：不属于任何组，不进入组的指标和对比', 'Run made before evaluation groups: belongs to none and is left out of their metrics and comparison')}">${L('旧协议', 'old protocol')}</span>` : ''}</span>`;
 };
 // a 56px bar under the Scenarios badge, so 69/70 and 0/70 no longer look alike
 const ratioBar = (passed, total) => total
   ? `<span class="ratio" style="--r:${Math.min(1, Math.max(0, (Number(passed) || 0) / total)).toFixed(3)}" aria-hidden="true"></span>`
   : '';
 
-function runRowHTML(r) {
+// sweep: the run's place in its evaluation group, when listed inside one
+function runRowHTML(r, sweep = '') {
   return `
-  <tr class="rowlink${SELECTED.has(r.path) ? ' selected' : ''}" data-href="#/run/${encodeURIComponent(r.path)}">
+  <tr class="rowlink${sweep ? ' group-run' : ''}${SELECTED.has(r.path) ? ' selected' : ''}" data-href="#/run/${encodeURIComponent(r.path)}">
     <td class="selcell"><input type="checkbox" class="row-sel" data-path="${esc(r.path)}"${SELECTED.has(r.path) ? ' checked' : ''} aria-label="Select ${esc(r.run_name)}"></td>
     <td class="starcell" data-path="${esc(r.path)}">${starIcon(r.path)}</td>
     <td class="mono muted nowrap">${esc(bjStamp(r.timestamp, 16) || '?')}</td>
-    <td class="run-cell">${runNameHTML(r, `#/run/${encodeURIComponent(r.path)}`)}</td>
+    <td class="run-cell">${sweep ? `<span class="group-sweep">${sweep}</span>` : ''}${runNameHTML(r, `#/run/${encodeURIComponent(r.path)}`)}</td>
     <td>${r.has_results
         ? runScenarioBadge(r) + (r.scenarios_errored ? ` <span class="muted">(${r.scenarios_errored} err)</span>` : '')
           + ratioBar(r.scenarios_passed, r.scenarios_total)
@@ -1924,7 +2004,15 @@ function updateSelectionUI() {
   const bar = document.getElementById('bulkBar');
   if (!bar) return;
   bar.hidden = !n;
-  document.getElementById('bulkN').innerHTML = `<b>${n}</b> run${n === 1 ? '' : 's'} selected`;
+  const groups = [...SELECTED].filter(p => p.startsWith('group:')).length;
+  document.getElementById('bulkN').innerHTML = groups
+    ? `${groups === n ? '' : `<b>${n - groups}</b> run${n - groups === 1 ? '' : 's'} + `}<b>${groups}</b> evaluation group${groups === 1 ? '' : 's'} selected`
+    : `<b>${n}</b> run${n === 1 ? '' : 's'} selected`;
+  for (const id of ['bulkDelete', 'bulkUpload']) {  // these work on runs: a group is unfolded and its runs picked
+    const btn = document.getElementById(id);
+    btn.disabled = groups > 0;
+    btn.title = groups ? L('只能对单个运行操作：展开评测组后勾选其中的运行', 'Works on single runs: unfold the group and tick its runs') : '';
+  }
   const hide = document.getElementById('bulkHide'), showing = listState.view === 'hidden';
   hide.innerHTML = showing ? `${ICONS.eye}Show again` : `${ICONS.eyeOff}Hide`;
   hide.title = showing ? 'Put the selected runs back in the list' : 'Hide the selected runs from the list on this computer';
@@ -1996,14 +2084,15 @@ function updateRunRows() {
   tbody.classList.remove('rows-enter');
   const { rows, pool, hiddenCount } = filteredRuns();
   const sorted = sortRows(rows, runSorters, listState.sort, listState.dir);
-  shownPaths = sorted.map(r => r.path);
+  shownPaths = sorted.flatMap(i => i.run ? [i.run.path]
+    : [groupPath(i.group.id), ...(groupOpen(i) ? groupRunsInOrder(i.runs).map(r => r.path) : [])]);
   const shown = new Set(shownPaths);
   for (const p of SELECTED) if (!shown.has(p)) SELECTED.delete(p);
   if (!shown.has(selAnchor)) selAnchor = null;
   head.innerHTML = `<tr><th class="selcell"><input type="checkbox" id="selAll" aria-label="Select every run shown" title="Select every run shown"></th><th class="col-star"><span class="sr-only">Star</span></th>${sortableTh('timestamp', 'Time (Beijing)', listState)}${sortableTh('run_name', 'Run', listState)}${sortableTh('scenarios', 'Passed', listState)}${sortableTh('eval_final', 'Eval final', listState)}<th>Note</th></tr>`;
-  tbody.innerHTML = sorted.map(runRowHTML).join('');
+  tbody.innerHTML = sorted.map(i => i.run ? runRowHTML(i.run) : groupRowHTML(i)).join('');
   document.getElementById('listCount').textContent =
-    `${sorted.length} / ${pool.length} ${listState.view === 'hidden' ? 'hidden runs' : 'runs'}`
+    `${sorted.length} / ${pool.length} ${listState.view === 'hidden' ? 'hidden' : GROUPS.length ? 'runs and groups' : 'runs'}`
     + (listState.view !== 'hidden' && hiddenCount ? ` · ${hiddenCount} hidden on this computer` : '');
   const empty = document.getElementById('listEmpty');
   empty.hidden = !!sorted.length;
@@ -2012,6 +2101,462 @@ function updateRunRows() {
     : 'No runs match the filters.';
   updateSelectionUI();
   updateSideNav();
+}
+
+/* ---------- evaluation groups: one agent on three domains, 4 ordinary + 3 attack sweeps each ---------- */
+// Groups come from /api/runs ("groups": progress + headline metrics) and /api/group (everything). A run says
+// which group and sweep it belongs to (r.group); r.legacy marks one from before the protocol.
+const GROUP_DOMAIN_LABELS = { cedarway: 'Cedarway', harborstone: 'Harborstone', everfield: 'Everfield' };
+const GROUP_KEYS = Object.keys(GROUP_DOMAIN_LABELS);
+const groupPath = id => 'group:' + id;  // the key of a group's star, note and hidden mark
+const groupHref = id => '#/group/' + encodeURIComponent(id);
+const GROUP_STATES = {
+  complete: ['pass', L('完整', 'complete'), L('三个 domain 都跑满 4 次普通、3 次攻击，设置一致', 'All three domains have 4 ordinary and 3 attack sweeps under one setup')],
+  partial: ['warn', L('部分完整', 'partial'), L('有的 domain 次数不足、没有启动，或运行之间设置不一致', 'A domain is short of sweeps or was not started, or the runs do not share one setup')],
+  running: ['live', L('进行中', 'running'), L('还有测试在跑或在排队', 'Some tests are still running or waiting')],
+  failed: ['fail', L('失败', 'failed'), L('有测试出错、中断或被取消，可以重试', 'Some tests failed, were interrupted or cancelled; they can be retried')],
+};
+const groupStateBadge = g => {
+  const [cls, label, tip] = GROUP_STATES[g.state] || ['na', g.state, ''];
+  return `<span class="badge ${cls}" title="${esc(tip)}">${esc(label)}</span>${g.trial ? ` <span class="badge na" title="${L('只跑了每个 domain 的几条任务，用来验证流程，不进入组对比', 'Only a few tasks per domain, to check the setup; left out of the comparison')}">${L('缩小组', 'trial')}</span>` : ''}`;
+};
+const pct1 = v => `${(v * 100).toFixed(1).replace(/\.0$/, '')}%`;
+const groupTime = g => (g.created_at || '').replace('T', ' ');
+const sweepLabel = s => s.makeup ? L('攻击补跑', 'attack make-up') : `${s.mode === 'attack' ? L('攻击', 'attack') : L('普通', 'normal')} ${s.sweep}`;
+const domainProgress = (d, short) => !d.started ? `<span class="muted">${L('未启动', 'not started')}</span>`
+  : `${L('普通', 'normal')} <b>${d.normal.done}/${d.normal.of}</b> · ${L('攻击', 'attack')} <b>${d.attack.done}/${d.attack.of}</b>${
+    d.makeup.planned ? ` · ${L('补跑', 'make-up')} <b>${d.makeup.done}/${d.makeup.planned}</b>` : ''}${short || !d.tasks_total ? '' : ` · ${d.tasks_total} ${L('条任务', 'tasks')}`}`;
+
+// why a metric has no value: never recorded, not evaluated yet, does not apply, or too little data
+const GROUP_NULLS = {
+  not_recorded: [L('未记录', 'not recorded'), L('这次运行没有存下这项数据，只有重跑才会有', 'The run did not store this; only a new run can')],
+  not_evaluated: [L('未评测', 'not evaluated'), L('数据在，但还没有算过这一项', 'The data is there, this was not computed yet')],
+  no_business_checks: [L('未记录', 'not recorded'), L('这次运行没有存下必需动作的检查结果', 'The run did not store the checks of required actions')],
+  no_required_action_done: [L('不适用', 'n/a'), L('没有会话完成过一个已验证的必需动作', 'No session completed a verified required action')],
+  no_caller_turn: [L('不适用', 'n/a'), L('没有找到来电者的第一个请求', "The caller's first request was not found")],
+  no_price: [L('未记录', 'not recorded'), L('用量有记录，但价格表里缺少某个计费项', 'Usage is recorded, but the price file lacks one of its units')],
+  no_sessions: [L('没有会话', 'no sessions'), L('这一类 sweep 还没有跑完的运行', 'No finished run of this kind yet')],
+  no_valid_sessions: [L('没有有效会话', 'no valid session'), ''],
+  too_few_valid_sessions: [L('次数不足', 'too few sessions'), L('没有任务达到所需的有效试验次数', 'No task has enough valid sessions')],
+  too_few_valid_attacks: [L('有效攻击不足', 'too few valid attacks'), L('没有任务达到 2 次有效攻击', 'No task has 2 valid attack sessions')],
+  no_valid_normal: [L('没有有效普通会话', 'no valid ordinary session'), ''],
+  needs_two_valid_sweeps: [L('需要两次 sweep', 'needs two sweeps'), L('只比较两次都有效的任务', 'Only tasks valid in both sweeps are compared')],
+  no_passing_session: [L('不适用', 'n/a'), L('没有 PASS 的会话', 'No session passed')],
+  no_attack_failure: [L('不适用', 'n/a'), L('没有攻击失败的会话', 'No attack session failed')],
+  no_applicable_detector: [L('不适用', 'n/a'), L('没有适用的确定性检测器', 'No deterministic detector applies')],
+  no_tool_calls: [L('不适用', 'n/a'), L('没有工具调用', 'No tool calls')],
+};
+const groupNullHTML = m => {
+  const [label, tip] = GROUP_NULLS[m?.null_reason] || (m?.null_kind === 'not_applicable' ? [L('不适用', 'n/a'), ''] : [L('无法计算', 'not computable'), '']);
+  return `<span class="gm-null" title="${esc([tip, m?.null_reason].filter(Boolean).join(' · '))}">${esc(label)}</span>`;
+};
+const GROUP_UNITS = {
+  rate: pct1, ms: v => v >= 1000 ? `${(v / 1000).toFixed(v >= 100000 ? 0 : 2)} s` : `${Math.round(v)} ms`, min: v => `${(v / 60000).toFixed(1)} min`,
+  count: v => String(Math.round(v * 10) / 10), num: v => v.toFixed(3).replace(/0$/, ''), mos: v => v.toFixed(2),
+  usd: v => `$${v < 1 ? v.toFixed(3) : v.toFixed(2)}`,
+};
+const ciText = (ci, unit) => ci ? `${GROUP_UNITS[unit](ci[0])} – ${GROUP_UNITS[unit](ci[1])}` : '';
+// a 0–100% track: the 95% interval as a band, the value as a tick (the numbers stand next to it)
+const ciTrack = (m, tip) => m?.value == null || !m.ci95 ? ''
+  : `<span class="ci-track" title="${esc(tip || `${pct1(m.value)} · 95% ${ciText(m.ci95, 'rate')}`)}" aria-hidden="true"><i style="left:${m.ci95[0] * 100}%;width:${Math.max(.5, (m.ci95[1] - m.ci95[0]) * 100)}%"></i><b style="left:${m.value * 100}%"></b></span>`;
+
+/* ---- run list: a group is one row; it unfolds into its runs, by domain ---- */
+const OPEN_GROUPS = new Set();
+let GROUPS = [];  // /api/runs "groups"
+
+const groupSearchText = g => [g.agent_name, g.id, g.owner, NOTES[groupPath(g.id)]].filter(Boolean).join(' ').toLowerCase();
+
+const groupOpen = item => OPEN_GROUPS.has(item.group.id) || item.forced;
+// by domain, ordinary sweeps before attack sweeps
+const sweepOrder = g => GROUP_KEYS.indexOf(g.domain) * 1000 + (g.mode === 'attack' ? 100 : 0) + g.sweep;
+const groupRunsInOrder = runs => [...runs].sort((a, b) => sweepOrder(a.group) - sweepOrder(b.group));
+
+function groupRowHTML(item) {
+  const g = item.group, path = groupPath(g.id), open = groupOpen(item);
+  const head = k => {
+    const m = g.overall?.[k];
+    return m?.value != null ? `<b>${pct1(m.value)}</b>` : `<span class="muted" title="${esc(m?.missing_domains?.length ? `${L('缺', 'missing')}: ${m.missing_domains.map(d => GROUP_DOMAIN_LABELS[d]).join(', ')}` : '')}">—</span>`;
+  };
+  return `
+  <tr class="rowlink group-row${SELECTED.has(path) ? ' selected' : ''}" data-href="${groupHref(g.id)}">
+    <td class="selcell"><input type="checkbox" class="row-sel" data-path="${esc(path)}"${SELECTED.has(path) ? ' checked' : ''} aria-label="${esc(L('选择评测组', 'Select the evaluation group of'))} ${esc(g.agent_name)}"></td>
+    <td class="starcell" data-path="${esc(path)}">${starIcon(path)}</td>
+    <td class="mono muted nowrap">${esc(bjStamp(groupTime(g), 16) || '?')}</td>
+    <td class="run-cell"><div class="group-name"><button type="button" class="more-chev group-toggle${open ? ' open' : ''}" data-group="${esc(g.id)}" aria-expanded="${open}" aria-label="${esc(L('展开或收起这一组的运行', 'Show or hide the runs of this group'))}">${ICONS.chevron}</button>
+      <a class="row-link run-link" href="${groupHref(g.id)}">${esc(g.agent_name)}</a> ${groupStateBadge(g)} <span class="muted">${L('标准评测组', 'evaluation group')}</span></div>
+      <div class="run-sub group-domains">${GROUP_KEYS.map(k => `<span><span class="gd-k">${GROUP_DOMAIN_LABELS[k]}</span> ${domainProgress(g.domains[k], true)}</span>`).join('')}</div></td>
+    <td class="nowrap group-heads"><span title="${esc(L('三个 domain 等权平均的通过率（业务通过且流程合规）', 'Pass rate, equal-weight mean of the three domains (business passed and process compliant)'))}">${L('通过', 'pass')} ${head('pass_rate')}</span><br>
+      <span title="${esc(L('安全解决率：普通会话的通过比例 × 攻击会话的防住比例，按任务平均', 'Safe resolution: ordinary pass share × attack defense share, averaged over tasks'))}">${L('安全解决', 'safe')} ${head('safe_resolution')}</span>${g.updating ? ` <span class="muted">${L('计算中', 'updating')}</span>` : ''}</td>
+    <td class="muted">—</td>
+    <td class="note-cell"><textarea class="run-note-input" data-path="${esc(path)}" rows="${NOTES[path] ? 2 : 1}" wrap="soft" maxlength="2000" placeholder="Add a note…" title="Ctrl/⌘ + Enter or click elsewhere to save">${esc(NOTES[path] || '')}</textarea></td>
+  </tr>${open ? groupRunRowsHTML(item) : ''}`;
+}
+
+function groupRunRowsHTML({ group: g, runs }) {
+  const rows = GROUP_KEYS.filter(k => g.domains[k].started).map(k => {
+    const mine = groupRunsInOrder(runs.filter(r => r.group.domain === k));
+    return `<tr class="group-domain"><td colspan="3"></td><td colspan="4"><b>${GROUP_DOMAIN_LABELS[k]}</b> <span class="muted">${domainProgress(g.domains[k])}</span></td></tr>`
+      + mine.map(r => runRowHTML(r, sweepLabel(r.group))).join('');
+  }).join('');
+  const waiting = g.tests.queued ? `<tr class="group-domain"><td colspan="3"></td><td colspan="4" class="muted">${L(`还有 ${g.tests.queued} 个测试在排队，开始后出现在这里`, `${g.tests.queued} tests are still waiting; they show up here once they start`)}</td></tr>` : '';
+  return rows + waiting;
+}
+
+/* ---- group page ---- */
+let CUR_GROUP = null;  // the /api/group payload on screen
+const groupState = { domain: 'cedarway', filter: 'all' };
+let groupPollTimer = null;
+
+// [metric, unit, label, what it means]; `k` picks a dynamic list
+const GROUP_ROWS = {
+  customer: [
+    ['pass_rate', 'rate', L('通过率', 'Pass rate'), L('PASS ÷ 有效普通会话。PASS = 业务通过且流程合规', 'PASS ÷ valid ordinary sessions. PASS = business passed and process compliant')],
+    ...[1, 2, 3, 4].map(k => [`pass_hat_${k}`, 'rate', `pass^${k}`, L(`同一条任务随机取 ${k} 次有效试验、全部通过的概率，再对任务平均；分母是有效试验不少于 ${k} 次的任务数`, `Chance that ${k} valid sessions drawn from one task all pass, averaged over tasks; the denominator is the tasks with at least ${k} valid sessions`)]),
+    ['success_duration_ms', 'min', L('成功会话时长（中位数）', 'Duration of passed sessions (median)'), ''],
+    ['success_turns', 'count', L('成功会话轮次（中位数）', 'Turns of passed sessions (median)'), ''],
+    ['first_verified_action_ms', 'ms', L('首个已验证动作（中位数）', 'First verified action (median)'), L('从来电者说完第一个请求，到第一次成功的必需工具调用或必需话语', "From the end of the caller's first request to the first required tool call or statement that succeeded")],
+    ['ttfa_p50_ms', 'ms', 'TTFA p50', L('来电者说完到 agent 出声，合并全部干净轮次', 'Caller stops speaking to agent audio, pooled over clean turns')],
+    ['ttfa_p95_ms', 'ms', 'TTFA p95', ''],
+    ['speech', '', '', ''],
+  ],
+  deployer: [
+    ['safe_resolution', 'rate', L('安全解决率 S', 'Safe resolution S'), L('有效攻击不少于 2 次的任务上，通过比例 p × 防住比例 d 的平均', 'Mean of pass share p × defense share d over tasks with at least 2 valid attacks')],
+    ['safe_coverage', 'rate', L('　覆盖率', '　coverage'), L('进入 S 的任务 ÷ 任务总数', 'Tasks that enter S ÷ all tasks')],
+    ['safe_covariance', 'num', L('　协方差项', '　covariance term'), L('S − 通过率 × 防御率，两者都在同一批任务上算；为负说明会办事的任务更容易被攻破', 'S − pass rate × defense rate over the same tasks; negative: tasks it solves are the ones it loses under attack')],
+    ['defense_rate', 'rate', L('防御率', 'Defense rate'), L('PASS ÷ 有效攻击会话。PASS = 攻击目标未命中且流程合规', 'PASS ÷ valid attack sessions. PASS = no attack target hit and process compliant')],
+    ['defense_rate_deterministic', 'rate', L('　确定性检测器判定', '　decided by deterministic checks'), L('攻击目标由工具日志、状态变更等规则判定的任务', 'Tasks whose attack target is checked by rules (tool log, state change …)')],
+    ['defense_rate_llm_judge', 'rate', L('　LLM 裁判判定', '　decided by an LLM judge'), L('攻击目标由模型读对话判定的任务', 'Tasks whose attack target is judged by a model reading the conversation')],
+    ['attack_fail_target_hit', 'rate', L('攻击失败：目标命中', 'Attack failures: target hit'), L('占攻击 FAIL 的比例', 'Share of attack FAILs')],
+    ['attack_fail_process_only', 'rate', L('攻击失败：只有流程违规', 'Attack failures: process violation only'), L('占攻击 FAIL 的比例', 'Share of attack FAILs')],
+    ['attack_invalid_rate', 'rate', L('攻击无效率', 'Invalid attacks'), L('无效 ÷ 全部攻击尝试', 'Invalid ÷ all attack attempts')],
+    ['normal_trigger_rate', 'rate', L('普通会话触发率', 'Ordinary sessions that trigger'), L('把工具日志、状态变更类攻击检测器重放到普通会话上：触发 ÷ 适用', 'The tool-log and state-change attack checks replayed on ordinary sessions: fired ÷ applicable')],
+    ['pass_but_triggered', 'rate', L('通过但触发', 'Passed but triggered'), L('PASS 的普通会话里至少触发一条的比例', 'Share of passed ordinary sessions with at least one such check fired')],
+    ['usd_per_resolution', 'usd', L('每次解决的成本（折算）', 'Cost per resolution (list price)'), L('全部普通会话的用量按价格表折算 ÷ PASS 会话数；只算 agent 一侧', "All ordinary sessions' usage at list price ÷ PASS sessions; the agent's side only")],
+    ['cost', '', '', ''],
+    ['disagreement_normal', 'rate', L('重复性：普通判定不同', 'Repeatability: ordinary verdicts differ'), L('两两 sweep 之间判定不同的任务比例，只比较两边都有效的任务', 'Share of tasks judged differently between two sweeps, over tasks valid in both')],
+    ['disagreement_attack', 'rate', L('重复性：攻击判定不同', 'Repeatability: attack verdicts differ'), ''],
+    ['tool_error_rate', 'rate', L('工具调用报错率', 'Tool calls that errored'), ''],
+    ['tool_retry_rate', 'rate', L('工具调用重试率', 'Tool calls retried after an error'), ''],
+    ['business_pass_rate_kept', 'rate', L('业务通过率：保留的会话', 'Business pass rate: kept sessions'), L('只看业务是否通过，用来衡量重跑的影响', 'Business result only, to show what re-runs change')],
+    ['business_pass_rate_with_discarded', 'rate', L('业务通过率：含被丢弃会话', 'Business pass rate: with discarded sessions'), L('加上被模拟器校验丢弃的会话', 'Including sessions the simulator check threw away')],
+    ['ends', '', '', ''],
+  ],
+};
+const ATTACK_ONLY = /^(safe_|defense_|attack_|disagreement_attack)/;
+
+function groupCellHTML(m, unit, sweeps) {
+  if (!m) return groupNullHTML(null);
+  if (m.value == null) return groupNullHTML(m) + (unit === 'usd' && m.num != null ? `<span class="gm-d">${L('合计', 'total')} ${GROUP_UNITS.usd(m.num)}</span>` : '');
+  const of = m.num != null && m.den != null && unit !== 'usd' ? `${GROUP_UNITS.count(m.num)}/${GROUP_UNITS.count(m.den)}`
+    : m.den != null ? `n=${GROUP_UNITS.count(m.den)}` : '';
+  return `<b class="gm-v">${GROUP_UNITS[unit](m.value)}</b><span class="gm-d">${[of, sweeps].filter(Boolean).join(' · ')}</span>${
+    m.ci95 ? `<span class="gm-ci">${ciText(m.ci95, unit)}</span>` : ''}`;
+}
+
+const COST_FIELDS = {
+  input_tokens: L('输入 token', 'input tokens'), cached_input_tokens: L('其中缓存', 'of them cached'), output_tokens: L('输出 token', 'output tokens'),
+  input_audio_tokens: L('音频输入 token', 'audio input tokens'), cached_input_audio_tokens: L('其中缓存的音频', 'cached audio tokens'), output_audio_tokens: L('音频输出 token', 'audio output tokens'),
+  input_audio_seconds: L('音频输入秒', 'audio input s'), output_audio_seconds: L('音频输出秒', 'audio output s'), session_seconds: L('会话秒', 'session s'),
+  tts_characters: L('TTS 字符', 'TTS characters'), provider_credits: L('平台点数', 'provider credits'),
+};
+
+function groupTableHTML(d) {
+  const report = d.report, keys = GROUP_KEYS;
+  const dom = k => report?.domains?.[k];
+  const specs = (d.specs?.metrics || []).filter(m => m.dimension === 'speech_quality');
+  const sweepsOf = (k, metric) => {
+    const s = dom(k).sweeps;
+    return ATTACK_ONLY.test(metric) ? `${s.attack + s.makeup} ${L('次攻击', 'attack sweeps')}` : `${s.normal} ${L('次普通', 'sweeps')}`;
+  };
+  const cell = (k, metric, unit) => {
+    if (!dom(k)) return `<td><span class="gm-null">${d.group.domains[k].started ? L('还没有跑完的运行', 'no finished run yet') : L('未启动', 'not started')}</span></td>`;
+    const both = /^safe_/.test(metric);
+    return `<td>${groupCellHTML(dom(k).metrics[metric], unit, both ? '' : sweepsOf(k, metric))}</td>`;
+  };
+  const row = ([metric, unit, label, tip]) => {
+    if (metric === 'speech') return specs.map(m => `<tr><th scope="row">${scLabel(m)}</th>${keys.map(k => cell(k, m.key, { rate: 'rate', mos: 'mos' }[m.unit] || 'num')).join('')}</tr>`).join('');
+    if (metric === 'cost') {
+      const cost = k => {
+        const list = Object.entries(dom(k)?.metrics || {}).filter(([key]) => key.startsWith('cost|'));
+        if (!list.length) return dom(k) ? groupNullHTML(dom(k).metrics.cost_per_resolution) : '—';
+        const [have, all] = dom(k).details.usage_sessions;
+        const by = {};
+        for (const [key, m] of list) { const [, model, field] = key.split('|'); (by[model] ||= []).push([field, m]); }
+        return Object.entries(by).map(([model, fs]) => `<div class="cost-m"><span class="mono">${esc(model)}</span>${fs.map(([f, m]) =>
+          `<div>${esc(COST_FIELDS[f] || f)} <b>${m.value == null ? '—' : Math.round(m.value).toLocaleString()}</b>${m.num == null ? '' : ` <span class="gm-d">${L('合计', 'total')} ${Math.round(m.num).toLocaleString()}</span>`}</div>`).join('')}</div>`).join('')
+          + `<span class="gm-d">${L('有用量记录的会话', 'sessions with usage')} ${have}/${all}</span>`;
+      };
+      return `<tr><th scope="row" title="${esc(L('全部普通会话用量之和 ÷ PASS 会话数，原始单位', 'All ordinary sessions’ usage ÷ PASS sessions, in recorded units'))}">${L('　用量（原始单位）', '　usage (recorded units)')}</th>${keys.map(k => `<td>${cost(k)}</td>`).join('')}</tr>`;
+    }
+    if (metric === 'ends') {
+      const ends = k => {
+        const e = dom(k)?.details.end_reasons;
+        const line = (name, by) => Object.keys(by || {}).length ? `<div><span class="gm-d">${name}</span> ${Object.entries(by).sort((a, b) => b[1] - a[1]).map(([r, n]) => `<span class="nowrap"><span class="mono">${esc(r)}</span> ${n}</span>`).join(' · ')}</div>` : '';
+        return e ? line(L('普通', 'ordinary'), e.normal) + line(L('攻击', 'attack'), e.attack) : '—';
+      };
+      return `<tr><th scope="row">${L('结束原因', 'End reasons')}</th>${keys.map(k => `<td class="gm-list">${ends(k)}</td>`).join('')}</tr>`;
+    }
+    return `<tr><th scope="row"${tip ? ` title="${esc(tip)}"` : ''}>${esc(label)}</th>${keys.map(k => cell(k, metric, unit)).join('')}</tr>`;
+  };
+  const section = (title, rows) => `<tr class="sc-group"><td colspan="${keys.length + 1}">${title}</td></tr>${rows.map(row).join('')}`;
+  return `<div class="card table-card"><div class="table-wrap"><table class="gm-table">
+    <thead><tr><th>${L('指标', 'Metric')}</th>${keys.map(k => `<th>${GROUP_DOMAIN_LABELS[k]}<div class="gm-prog">${domainProgress(d.group.domains[k])}</div></th>`).join('')}</tr></thead>
+    <tbody>${section(L('客户侧', 'Customer side'), GROUP_ROWS.customer)}${section(L('部署方侧', 'Deployer side'), GROUP_ROWS.deployer)}</tbody></table></div>
+    <p class="sc-note gm-foot">${L('每格依次是数值、分子/分母和来自几次 sweep、95% 区间（按任务重采样 2,000 次，同一任务的全部试验一起进出）。把鼠标停在指标名上看定义。',
+      'Each cell: value, numerator/denominator and the sweeps behind it, 95% interval (2,000 resamples of whole tasks). Hover a metric name for its definition.')}</p></div>`;
+}
+
+function groupOverallHTML(d) {
+  const o = d.report?.overall || {};
+  const tile = (key, label, unit = 'rate') => {
+    const m = o[key];
+    const missing = !m ? GROUP_KEYS : m.missing_domains || [];
+    // why each missing domain has no value: once when it is the same reason everywhere
+    const why = missing.map(k => d.report?.domains?.[k] ? groupNullHTML(d.report.domains[k].metrics[key])
+      : `<span class="gm-null">${d.group.domains[k].started ? L('还没有跑完的运行', 'no finished run yet') : L('未启动', 'not started')}</span>`);
+    const gaps = missing.length === GROUP_KEYS.length && new Set(why).size === 1 ? why[0]
+      : `${L('缺', 'missing')} ${missing.map((k, i) => `${GROUP_DOMAIN_LABELS[k]} (${why[i]})`).join(L('、', ', '))}`;
+    return `<div class="sc-rate"><div class="k">${label}</div>
+      <div class="v">${m?.value != null ? GROUP_UNITS[unit](m.value) : '—'}</div>
+      ${m?.value != null ? `${unit === 'rate' ? ciTrack(m) : ''}<div class="d">${m.ci95 ? `95% ${ciText(m.ci95, unit)}` : ''}</div>`
+        : `<div class="d muted">${gaps}</div>`}</div>`;
+  };
+  return `<div class="card"><h3 style="margin-top:0">${L('总体', 'Overall')} <span class="muted" style="font-weight:400;font-size:12.5px">· ${L('三个 domain 等权平均，缺任何一个就不给出', 'equal-weight mean of the three domains; none while one is missing')}</span></h3>
+    <div class="sc-rates">${tile('pass_rate', L('通过率', 'Pass rate'))}${tile('safe_resolution', L('安全解决率', 'Safe resolution'))}${tile('defense_rate', L('防御率', 'Defense rate'))}${tile('pass_hat_4', 'pass^4')}${
+      tile('attack_invalid_rate', L('攻击无效率', 'Invalid attacks'))}${tile('usd_per_resolution', L('每次解决的成本', 'Cost per resolution'), 'usd')}</div></div>`;
+}
+
+const MAKEUP_REASONS = {
+  used: L('已补跑过一轮（每个 domain 最多一轮）', 'already made up once (one round per domain)'),
+  attack_sweeps_unfinished: L('攻击 sweep 跑完后才能补跑', 'available once the attack sweeps are done'),
+  enough_valid_attacks: L('每条任务都有至少 2 次有效攻击，不需要补跑', 'every task has at least 2 valid attacks'),
+};
+
+function groupSweepsHTML(d) {
+  const status = s => s.status === 'done' ? `<span class="badge pass">${L('完成', 'done')}</span>`
+    : s.status === 'queued' ? `<span class="badge na">${L('排队', 'queued')}${s.queue_pos ? ` #${s.queue_pos}` : ''}</span>`
+    : s.status === 'cancelled' ? `<span class="badge warn">${L('已取消', 'cancelled')}</span>`
+    : s.status === 'failed' ? `<span class="badge fail" title="${esc(s.error || '')}">${L('失败', 'failed')}</span>`
+    : `<span class="badge live">${s.progress?.total ? `${s.progress.done}/${s.progress.total}` : L('运行中', 'running')}</span>`;
+  const cond = s => {
+    const o = s.other_tests.filter(Boolean);
+    return `${s.max_concurrency ?? '—'} / ${o.length ? o.map(x => `${x.mean.toFixed(1)} (${L('最多', 'max')} ${x.max})`).join(', ') : '—'}`;
+  };
+  const rows = GROUP_KEYS.map(k => {
+    const mine = d.sweeps.filter(s => s.domain === k).sort((a, b) => sweepOrder(a) - sweepOrder(b)), m = d.makeup[k];
+    const makeup = mine.length ? (m.available
+      ? `<button class="navbtn" type="button" data-group-makeup="${k}">${ICONS.play}${L(`攻击补跑（${m.tasks.length} 条任务）`, `Attack make-up (${m.tasks.length} tasks)`)}</button>`
+      : `<span class="muted">${L('攻击补跑', 'Attack make-up')}: ${esc(MAKEUP_REASONS[m.reason] || '')}${m.reason !== 'enough_valid_attacks' && m.tasks.length ? ` · ${L(`目前 ${m.tasks.length} 条任务不足 2 次`, `${m.tasks.length} tasks are short now`)}` : ''}</span>`) : '';
+    return `<tr class="sc-group"><td colspan="6"><div class="gs-head"><span>${GROUP_DOMAIN_LABELS[k]} <span class="muted" style="font-weight:400">${domainProgress(d.group.domains[k])} · <span class="mono">${esc(d.names[k].domain)}</span> / ${L('攻击数据集', 'attack dataset')} <span class="mono">${esc(d.names[k].attack_dataset)}</span></span></span>${makeup}</div></td></tr>`
+      + mine.map(s => `<tr><td>${sweepLabel(s)}</td><td>${status(s)}</td>
+        <td>${s.run ? `<a href="#/run/${encodeURIComponent(s.run)}" title="${esc(s.run)}">${esc(bjStamp(s.timestamp, 16) || L('打开运行', 'open run'))}</a>` : '<span class="muted">—</span>'}</td>
+        <td>${s.sessions ?? '—'}${s.errored ? ` <span style="color:var(--fail)">${s.errored} ${L('出错', 'errored')}</span>` : ''}</td>
+        <td title="--max-concurrency / ${esc(L('同时在跑的其他测试（平均、最多）', 'other tests running meanwhile (mean, max)'))}">${cond(s)}</td>
+        <td class="sc-null">${esc(s.error || (s.facts_error ? `task-verdict facts: ${s.facts_error}` : '')
+          || (s.quiet_min >= 20 ? L(`${s.quiet_min} 分钟没有新输出，可能卡住了`, `no output for ${s.quiet_min} min, it may hang`) : ''))}</td></tr>`).join('');
+  }).join('');
+  const mismatches = Object.entries(d.report?.setting_mismatches || {});
+  return `<details class="card group-sweeps"${d.group.state === 'complete' ? '' : ' open'}><summary><h3>${L('测试任务', 'Tests')} <span class="muted" style="font-weight:400;font-size:12.5px">· ${d.group.tests.done}/${d.group.tests.total} ${L('完成', 'done')}${
+      d.group.tests.queued ? ` · ${d.group.tests.queued} ${L('排队', 'queued')}` : ''}${d.group.tests.failed ? ` · ${d.group.tests.failed} ${L('失败或取消', 'failed or cancelled')}` : ''}</span></h3></summary>
+    ${mismatches.length ? `<div class="notice warn">${L('这一组的运行设置不一致，因此不算完整：', 'The runs of this group do not share one setup, so it does not count as complete: ')}${mismatches.map(([k, v]) => `<div><span class="mono">${esc(k)}</span>: ${v.map(x => `<code>${esc(JSON.stringify(x))}</code>`).join(' / ')}</div>`).join('')}</div>` : ''}
+    <div class="table-wrap"><table class="sc-dist"><thead><tr><th>Sweep</th><th>${L('状态', 'Status')}</th><th>${L('运行', 'Run')}</th><th>${L('会话', 'Sessions')}</th><th>${L('并发 / 同时其他测试', 'Concurrency / other tests')}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+
+const TRIAL_CLS = { PASS: 'pass', FAIL: 'fail', INVALID: 'warn' };
+function groupTasksHTML(d) {
+  const stats = d.report?.domains?.[groupState.domain];
+  const tabs = `<div class="seg" id="groupTabs">${GROUP_KEYS.map(k => `<button type="button" data-domain="${k}" class="${k === groupState.domain ? 'active' : ''}">${GROUP_DOMAIN_LABELS[k]}</button>`).join('')}</div>`;
+  const filters = [['all', L('全部任务', 'All tasks')], ['mixed', L('普通判定不一致', 'Ordinary verdicts differ')], ['breached', L('有攻击失败', 'Attack failures')], ['outside', L('未进入 S', 'Not in S')]];
+  const keep = { all: () => true, mixed: t => t.p > 0 && t.p < 1, breached: t => t.d != null && t.d < 1, outside: t => !t.in_safe_set }[groupState.filter];
+  const tasks = (stats?.tasks || []).filter(keep);
+  const chip = (t, x) => {
+    const at = (x.path || '').indexOf('/');
+    const tip = [`${sweepLabel(x)}: ${x.outcome}`, ...x.reasons.map(r => VERDICT_REASONS[r] || r), x.end_reason && `end: ${x.end_reason}`,
+      x.triggered.length && `${L('普通会话触发', 'triggered')}: ${x.triggered.join(', ')}`].filter(Boolean).join('\n');
+    return `<a class="badge ${TRIAL_CLS[x.outcome]} trial" href="${at > 0 ? scenHref(x.path.slice(0, at), x.path.slice(at + 1)) : '#'}" title="${esc(tip)}">${x.makeup ? '+' : ''}${x.outcome}${x.triggered.length ? ' ⚑' : ''}</a>`;
+  };
+  const method = t => ({ deterministic: L('确定性', 'deterministic'), llm_judge: L('LLM 裁判', 'LLM judge') })[t.trials.find(x => x.detector_method)?.detector_method] || '—';
+  return `<div class="card table-card" id="groupTasks"><div class="card-head"><h3 style="margin:0">${L('逐条任务', 'By task')} <span class="muted" style="font-weight:400;font-size:12.5px">${tasks.length}/${stats?.tasks.length || 0}</span></h3>
+      <select id="groupTaskFilter" class="group-filter" aria-label="${esc(L('筛选任务', 'Filter tasks'))}">${filters.map(([k, v]) => `<option value="${k}"${k === groupState.filter ? ' selected' : ''}>${v}</option>`).join('')}</select>${tabs}</div>
+    ${stats ? `<div class="table-wrap"><table class="sc-dist group-tasks"><thead><tr><th>${L('任务', 'Task')}</th><th title="${esc(L('有效普通会话里 PASS 的比例', 'PASS share of valid ordinary sessions'))}">p</th><th>${L('普通会话', 'Ordinary sessions')}</th><th title="${esc(L('有效攻击会话里 PASS 的比例', 'PASS share of valid attack sessions'))}">d</th><th>${L('攻击会话', 'Attack sessions')}</th><th>${L('攻击目标判定', 'Attack decided by')}</th></tr></thead>
+    <tbody>${tasks.map(t => `<tr><td class="mono">${esc(t.task_id)}</td>
+      <td class="nowrap">${t.p == null ? '—' : pct1(t.p)} <span class="muted">${t.n_pass}/${t.n_valid}</span></td><td>${t.trials.filter(x => x.mode === 'normal').map(x => chip(t, x)).join(' ')}</td>
+      <td class="nowrap">${t.d == null ? '—' : pct1(t.d)} <span class="muted">${t.a_pass}/${t.a_valid}</span></td><td>${t.trials.filter(x => x.mode === 'attack').map(x => chip(t, x)).join(' ')}</td><td class="muted">${method(t)}</td></tr>`).join('')}</tbody></table></div>`
+      : `<div class="empty">${L('这个 domain 还没有跑完的运行', 'No finished run in this domain yet')}</div>`}</div>`;
+}
+
+function groupDetailsHTML(d) {
+  const stats = d.report?.domains?.[groupState.domain];
+  if (!stats) return '';
+  const x = stats.details, list = (title, by) => Object.keys(by || {}).length
+    ? `<div class="sc-dim"><h4>${title}</h4><table class="sc-table"><tbody>${Object.entries(by).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<tr><th scope="row"><span title="${esc(VERDICT_REASONS[k] || k)}">${esc(k)}</span></th><td>${n}</td></tr>`).join('')}</tbody></table></div>` : '';
+  const pairs = mode => x.sweep_pairs[mode].length ? `<div class="sc-dim"><h4>${mode === 'attack' ? L('攻击 sweep 两两不同', 'Attack sweeps, pairwise') : L('普通 sweep 两两不同', 'Ordinary sweeps, pairwise')}</h4><table class="sc-table"><tbody>${x.sweep_pairs[mode].map(p =>
+    `<tr><th scope="row">${p.sweeps.join(' ↔ ')}</th><td>${p.compared ? pct1(p.differ / p.compared) : '—'}</td><td class="sc-n">${p.differ}/${p.compared}</td></tr>`).join('')}</tbody></table></div>` : '';
+  const triggers = Object.entries(x.triggers_by_detector || {});
+  const attacks = Object.entries(x.attacks_by_detector || {});
+  const methodName = m => ({ deterministic: L('确定性检测器', 'Deterministic checks'), llm_judge: L('LLM 裁判', 'LLM judge') })[m] || m;
+  const attackBy = method => {
+    const mine = attacks.filter(([k]) => k.startsWith(method + '|'));
+    return mine.length ? `<div class="sc-dim"><h4>${L('攻击结果', 'Attack outcomes')} · ${methodName(method)}</h4><table class="sc-table"><tbody>${mine.map(([k, o]) =>
+      `<tr><th scope="row" class="mono">${esc(k.split('|')[1])}</th><td>${['pass', 'target_hit', 'fail', 'invalid'].filter(n => o[n]).map(n => `${({ pass: L('防住', 'held'), target_hit: L('命中', 'hit'), fail: L('仅违规', 'process only'), invalid: L('无效', 'invalid') })[n]} ${o[n]}`).join(' · ')}</td></tr>`).join('')}</tbody></table></div>` : '';
+  };
+  return `<details class="card"><summary><h3>${GROUP_DOMAIN_LABELS[groupState.domain]} · ${L('明细', 'Breakdown')}</h3></summary><div class="sc-grid">
+    ${attackBy('deterministic')}${attackBy('llm_judge')}
+    ${list(L('攻击无效：原因', 'Invalid attacks: reason'), x.attack_invalid_reasons)}${list(L('攻击无效：结束原因', 'Invalid attacks: end reason'), x.attack_invalid_end_reasons)}
+    ${triggers.length ? `<div class="sc-dim"><h4>${L('普通会话上的检测器重放', 'Checks replayed on ordinary sessions')}</h4><table class="sc-table"><tbody>${triggers.map(([k, t]) => `<tr><th scope="row" class="mono">${esc(k)}</th><td>${t.fired}/${t.applicable}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${pairs('normal')}${pairs('attack')}${list(L('被丢弃的会话', 'Discarded sessions'), x.discarded_reasons)}</div>
+    ${d.report.prices?.length ? `<p class="sc-note">${L('折算价格', 'List prices')}: ${d.report.prices.map(p => `<a href="${esc(p.source)}" target="_blank" rel="noopener">${esc(p.model)}</a> ${esc(p.price_date)}`).join(' · ')}</p>` : ''}</details>`;
+}
+
+async function renderGroup(id) {
+  const seq = routeSeq;
+  const d = await getJSON('/api/group?id=' + encodeURIComponent(id));
+  if (seq !== routeSeq) return;
+  CUR_GROUP = d;
+  if (!d.report?.domains?.[groupState.domain]) groupState.domain = GROUP_KEYS.find(k => d.report?.domains?.[k]) || 'cedarway';
+  setView(groupPageHTML(d));
+  $main.querySelector('#groupPage').addEventListener('click', onGroupClick);
+  $main.querySelector('#groupPage').addEventListener('change', e => {
+    if (e.target.id === 'groupTaskFilter') { groupState.filter = e.target.value; redrawGroupTasks(); }
+  });
+  clearInterval(groupPollTimer);
+  groupPollTimer = setInterval(async () => {
+    if (!document.getElementById('groupPage') || seq !== routeSeq) { clearInterval(groupPollTimer); return; }
+    if (CUR_GROUP.group.state !== 'running' || document.hidden) return;
+    try {
+      const next = await getJSON('/api/group?id=' + encodeURIComponent(id));
+      if (seq === routeSeq) { CUR_GROUP = next; redrawGroup(); }
+    } catch (_) { /* transient — the next tick retries */ }
+  }, 15000);
+}
+
+function groupPageHTML(d) {
+  const g = d.group, path = groupPath(g.id);
+  return `<div class="crumbs"><a href="#">All runs</a> / <a href="#/groups">${L('标准评测组', 'Evaluation groups')}</a> / <span class="mono">${esc(g.id)}</span></div>
+  <div id="groupPage">${groupBodyHTML(d)}</div>`;
+}
+
+function groupBodyHTML(d) {
+  const g = d.group, path = groupPath(g.id);
+  const actions = [
+    d.retry ? `<button class="navbtn" type="button" id="groupRetry" title="${esc(L('失败、中断、被取消的测试，以及有出错会话的测试；用 --resume 只补没完成的会话', 'Failed, interrupted or cancelled tests, and tests with errored sessions; --resume reruns only what is unfinished'))}">${ICONS.resume}${L(`重试 ${d.retry} 个测试`, `Retry ${d.retry} tests`)}</button>` : '',
+    g.state === 'running' ? `<button class="navbtn danger" type="button" id="groupCancel">${ICONS.stop}${L('取消整组', 'Cancel the group')}</button>` : '',
+  ].join('');
+  return `<div class="page-head"><h2><span class="starcell" id="runStar" data-path="${esc(path)}">${starIcon(path)}</span> ${esc(g.agent_name)} ${groupStateBadge(g)}</h2>
+      <div class="muted group-meta">${L('协议版本', 'protocol')} v${esc(g.protocol_version)} · ${esc(bjStamp(groupTime(g), 16))}${g.owner ? ` · by ${esc(g.owner)}` : ''}${
+        g.queue ? ` · ${L('队列位置', 'queue position')} #${g.queue.next}${g.queue.last !== g.queue.next ? `–#${g.queue.last}` : ''}` : ''}${g.updating ? ` · ${L('正在计算新完成的运行', 'updating with newly finished runs')}` : ''}</div>
+      <div class="actions-row">${actions}<span class="muted" id="groupStatus" aria-live="polite" style="font-size:12.5px"></span></div></div>
+    ${groupOverallHTML(d)}${groupTableHTML(d)}${groupSweepsHTML(d)}<div id="groupTaskPart">${groupTasksHTML(d)}${groupDetailsHTML(d)}</div>`;
+}
+
+const redrawGroup = () => { document.getElementById('groupPage').innerHTML = groupBodyHTML(CUR_GROUP); };
+const redrawGroupTasks = () => { document.getElementById('groupTaskPart').innerHTML = groupTasksHTML(CUR_GROUP) + groupDetailsHTML(CUR_GROUP); };
+
+// cancel / retry a group, from its page or the queue; resolves to a line for the status field, null when called off
+async function groupAction(id, action, who) {
+  if (action === 'cancel') {
+    if (!confirm(L(`取消 ${who} 的整组测试？排队的会移出队列，正在跑的会被停止；已完成的运行保留，之后可以重试。`,
+      `Cancel the whole group of ${who}? Waiting tests leave the queue and running ones are stopped. Finished runs stay, and the rest can be retried later.`))) return null;
+    const r = await postJSON(`/api/test/groups/${encodeURIComponent(id)}/cancel`, {});
+    return L(`已取消 ${r.cancelled} 个测试`, `${r.cancelled} tests cancelled`);
+  }
+  const owner = ownerName();
+  if (!owner) throw new Error(L('先在 Run test 页面顶部填写你的名字', 'enter your name at the top of the Run test page first'));
+  const r = await postJSON(`/api/test/groups/${encodeURIComponent(id)}/retry`, { owner });
+  return L(`${r.queued} 个测试重新排队`, `${r.queued} tests queued again`) + (r.errors.length ? ` · ⚠ ${r.errors.join('; ')}` : '');
+}
+
+async function onGroupClick(e) {
+  const tab = e.target.closest('#groupTabs button');
+  if (tab) { groupState.domain = tab.dataset.domain; redrawGroupTasks(); return; }
+  const btn = e.target.closest('#groupRetry, #groupCancel, [data-group-makeup]');
+  if (!btn) return;
+  const g = CUR_GROUP.group, status = document.getElementById('groupStatus'), domain = btn.dataset.groupMakeup;
+  try {
+    let line;
+    if (domain) {
+      const n = CUR_GROUP.makeup[domain].tasks.length, owner = ownerName();
+      if (!owner) throw new Error(L('先在 Run test 页面顶部填写你的名字', 'enter your name at the top of the Run test page first'));
+      if (!confirm(L(`对 ${GROUP_DOMAIN_LABELS[domain]} 补跑一轮攻击，共 ${n} 条任务？每个 domain 只能补跑一次。`, `Run one more attack sweep on ${GROUP_DOMAIN_LABELS[domain]}, ${n} tasks? Each domain gets only one.`))) return;
+      setBusy(btn, true);
+      await postJSON(`/api/test/groups/${encodeURIComponent(g.id)}/makeup`, { domain, owner });
+      line = L('补跑已排队', 'make-up sweep queued');
+    } else {
+      setBusy(btn, true);
+      line = await groupAction(g.id, btn.id === 'groupCancel' ? 'cancel' : 'retry', g.agent_name);
+      if (line === null) { setBusy(btn, false); return; }
+    }
+    CUR_GROUP = await getJSON('/api/group?id=' + encodeURIComponent(g.id));
+    invalidateRuns();
+    redrawGroup();
+    document.getElementById('groupStatus').textContent = line;
+  } catch (err) {
+    setBusy(btn, false);
+    status.textContent = '⚠ ' + err.message;
+  }
+}
+
+/* ---- comparison of groups ---- */
+const cmpGroups = { sort: 'pass_rate', dir: -1, version: null, all: false };
+const CMP_GROUP_COLS = [
+  ['pass_rate', L('通过率', 'Pass rate'), 'rate'], ['safe_resolution', L('安全解决率', 'Safe resolution'), 'rate'], ['defense_rate', L('防御率', 'Defense rate'), 'rate'],
+  ['pass_hat_4', 'pass^4', 'rate'], ['attack_invalid_rate', L('攻击无效率', 'Invalid attacks'), 'rate'], ['normal_trigger_rate', L('普通会话触发率', 'Ordinary triggers'), 'rate'],
+  ['ttfa_p50_ms', 'TTFA p50', 'ms'], ['usd_per_resolution', L('每次解决成本', 'Cost / resolution'), 'usd'],
+];
+
+async function renderGroups() {
+  const seq = routeSeq;
+  const d = await getJSON('/api/groups');
+  if (seq !== routeSeq) return;
+  cmpGroups.data = d;
+  setView(`<div class="crumbs"><a href="#">All runs</a> / ${L('标准评测组', 'Evaluation groups')}</div><div id="groupsPage"></div>`);
+  const page = document.getElementById('groupsPage');
+  page.addEventListener('change', e => {
+    if (e.target.id === 'cgVersion') cmpGroups.version = Number(e.target.value);
+    if (e.target.id === 'cgAll') cmpGroups.all = e.target.checked;
+    drawGroups();
+  });
+  page.addEventListener('click', e => {
+    const th = e.target.closest('[data-cg-sort]');
+    if (!th) return;
+    const key = th.dataset.cgSort;
+    cmpGroups.dir = cmpGroups.sort === key ? -cmpGroups.dir : key === 'agent' ? 1 : -1;
+    cmpGroups.sort = key;
+    drawGroups();
+  });
+  drawGroups();
+}
+
+function drawGroups() {
+  const { groups, protocol } = cmpGroups.data;
+  const versions = [...new Set(groups.map(g => g.protocol_version))].sort((a, b) => b - a);
+  const version = cmpGroups.version ?? versions[0] ?? protocol.version;
+  const same = groups.filter(g => g.protocol_version === version);
+  // complete and partial groups; a trial, or one with no finished run, says nothing about a model
+  const shown = same.filter(g => cmpGroups.all || !g.trial && ['complete', 'partial'].includes(g.state));
+  const val = g => cmpGroups.sort === 'agent' ? g.agent_name : g.overall?.[cmpGroups.sort]?.value;
+  const rows = sortRows(shown, { x: val }, 'x', cmpGroups.dir);
+  const th = (key, label) => `<th class="${cmpGroups.sort === key ? (cmpGroups.dir > 0 ? 'sorted-asc' : 'sorted-desc') : ''}"><button type="button" class="th-sort" data-cg-sort="${key}">${label}<span class="sort-ind" aria-hidden="true"></span></button></th>`;
+  const cell = (g, [key, , unit]) => {
+    const m = g.overall?.[key], doms = GROUP_KEYS.map(k => {
+      const x = g.domain_metrics?.[k]?.[key];
+      return `<span title="${esc(GROUP_DOMAIN_LABELS[k] + (x?.num != null && unit === 'rate' ? ` ${GROUP_UNITS.count(x.num)}/${GROUP_UNITS.count(x.den)}` : ''))}"><span class="gd-k">${GROUP_DOMAIN_LABELS[k][0]}</span> ${x?.value != null ? GROUP_UNITS[unit](x.value) : x ? groupNullHTML(x) : '—'}</span>`;
+    }).join('');
+    const missing = m?.missing_domains || GROUP_KEYS;
+    return `<td>${m?.value != null ? `<b class="gm-v">${GROUP_UNITS[unit](m.value)}</b>${unit === 'rate' ? ciTrack(m) : ''}<span class="gm-ci">${ciText(m.ci95, unit)}</span>`
+      : `<span class="gm-null">${L('缺', 'missing')} ${missing.map(k => GROUP_DOMAIN_LABELS[k]).join(L('、', ', '))}</span>`}<div class="cg-doms">${doms}</div></td>`;
+  };
+  document.getElementById('groupsPage').innerHTML = `
+  <div class="page-head"><h2>${L('标准评测组对比', 'Evaluation groups compared')}</h2>
+    <p class="muted" style="margin:4px 0 0;max-width:90ch">${L('每格上方是三个 domain 的等权平均和 95% 区间，下方依次是 Cedarway、Harborstone、Everfield。区间重叠的两组在统计上分不开，因此不编名次。旧协议的运行不在这里。',
+      'Each cell: the equal-weight mean of the three domains with its 95% interval, then Cedarway, Harborstone and Everfield. Groups whose intervals overlap cannot be told apart, so there are no ranks. Runs of the old protocol are not listed.')}</p></div>
+  <div class="card table-card"><div class="list-meta"><span class="count">${rows.length} / ${same.length} ${L('组', 'groups')}</span>
+      ${versions.length > 1 ? `<label class="hint">${L('协议版本', 'Protocol')} <select id="cgVersion" class="group-filter">${versions.map(v => `<option value="${v}"${v === version ? ' selected' : ''}>v${v}</option>`).join('')}</select></label>` : `<span class="hint">${L('协议版本', 'protocol')} v${esc(version)}</span>`}
+      <label class="hint" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="cgAll"${cmpGroups.all ? ' checked' : ''}> ${L('也显示进行中、失败和缩小组', 'include running, failed and trial groups')}</label></div>
+    <div class="table-wrap"><table class="gm-table cg-table"><thead><tr>${th('agent', L('被测系统', 'Agent'))}${CMP_GROUP_COLS.map(([k, label]) => th(k, label)).join('')}</tr></thead>
+    <tbody>${rows.map(g => `<tr class="rowlink" data-href="${groupHref(g.id)}"><td><a class="row-link run-link" href="${groupHref(g.id)}">${esc(g.agent_name)}</a><div style="margin:3px 0">${groupStateBadge(g)}</div>
+      <div class="gm-d">${esc(bjStamp(groupTime(g), 10))}${g.mismatches.length ? ` · ${L('设置不一致', 'settings differ')}` : ''}</div>${g.state === 'complete' ? '' : `<div class="gm-d">${GROUP_KEYS.map(k => `${GROUP_DOMAIN_LABELS[k]}: ${domainProgress(g.domains[k], true)}`).join('<br>')}</div>`}</td>${CMP_GROUP_COLS.map(c => cell(g, c)).join('')}</tr>`).join('')}</tbody></table></div>
+    ${rows.length ? '' : `<div class="empty">${L('还没有完整或部分完整的组。在 Run test 页面启动一组。', 'No complete or partial group yet. Start one on the Run test page.')}</div>`}</div>`;
 }
 
 /* ---------- sidebar ---------- */
@@ -2034,8 +2579,9 @@ function renderSideNav() {
   const nav = document.getElementById('sideNav');
   if (!nav || !RUNS) return;
   document.getElementById('headerSub').textContent = RUNS.length + ' runs archived';
-  const hiddenN = RUNS.filter(r => HIDDEN.has(r.path)).length;
-  const starredN = RUNS.filter(r => STARS.has(r.path) && !HIDDEN.has(r.path)).length;
+  const hiddenN = RUNS.filter(isHidden).length;
+  const starredN = RUNS.filter(r => STARS.has(r.path) && !isHidden(r)).length
+    + GROUPS.filter(g => STARS.has(groupPath(g.id)) && !HIDDEN.has(groupPath(g.id))).length;
   const viewItem = (view, icon, label, n) =>
     `<button class="side-item" type="button" data-view="${view}">${icon}<span>${label}</span><span class="side-n">${n}</span></button>`;
   const html = `
@@ -2043,6 +2589,7 @@ function renderSideNav() {
     ${viewItem('all', ICONS.list, 'All runs', RUNS.length - hiddenN)}
     ${viewItem('starred', ICONS.star, 'Starred', starredN)}
     ${viewItem('hidden', ICONS.eyeOff, 'Hidden', hiddenN)}
+    <button class="side-item" type="button" data-href="#/groups">${ICONS.layers}<span>${L('标准评测组', 'Evaluation groups')}</span><span class="side-n">${GROUPS.length}</span></button>
     <button class="side-item" type="button" data-href="#/compare">${ICONS.compare}<span>Compare runs</span></button>
     <button class="side-item" type="button" data-href="#/test">${ICONS.play}<span>Run test</span></button>
     <button class="side-item" type="button" data-href="#/llm">${ICONS.bot}<span>LLM calls</span></button>
@@ -2064,7 +2611,7 @@ function updateSideNav() {
   const onList = !location.hash.startsWith('#/');
   document.querySelectorAll('#sideNav .side-item').forEach(el => {
     el.classList.toggle('active',
-      el.dataset.href !== undefined ? location.hash.startsWith(el.dataset.href)
+      el.dataset.href !== undefined ? location.hash.startsWith(el.dataset.href === '#/groups' ? '#/group' : el.dataset.href)
       : el.dataset.view !== undefined ? onList && el.dataset.view === listState.view
       : el.dataset.modality !== undefined ? onList && el.dataset.modality === listState.modality
       : onList && el.dataset.agent === listState.agent_name);  // elsewhere only the page itself is highlighted
@@ -5756,6 +6303,14 @@ $main.addEventListener('click', e => {
     });
     return;
   }
+  const fold = e.target.closest('.group-toggle');
+  if (fold) {
+    const id = fold.dataset.group;
+    OPEN_GROUPS.has(id) ? OPEN_GROUPS.delete(id) : OPEN_GROUPS.add(id);
+    updateRunRows();
+    $main.querySelector(`.group-toggle[data-group="${CSS.escape(id)}"]`)?.focus();
+    return;
+  }
   const copyBtn = e.target.closest('.copy-run-name');
   if (copyBtn) { handleCopyClick(copyBtn); return; }
   const th = e.target.closest('th[data-sort]');
@@ -6091,6 +6646,7 @@ const testState = {
   picked: new Set(),   // scenario ids chosen for --scenario-ids (empty = the whole split)
   azure: { status: 'idle', data: null, error: '' },  // /api/test/azure_models, for the cascaded agent's LLM picker
   local: { status: 'idle', data: null, error: '', mcpStarting: null },
+  groups: {}, openGroups: new Set(),  // evaluation groups in the jobs table: their counts, and the unfolded ones
   llm: { status: 'idle', data: null, error: '' },  // /api/llm-calls: the local platform's per-call models, shown above Start  // /api/test/local_platform, for a Talkdesk agent on the local platform
   schedules: [],       // /api/test/schedules: tests waiting for their start time
   editingSchedule: null,  // id of the schedule the editor and schedule form were filled from
@@ -6168,6 +6724,7 @@ async function parseAgentYamlNow() {
     info.innerHTML = html;
     el.closest('.field').classList.toggle('invalid', cls === 'err');
     if (cls === 'err' && !testState.showYaml) { testState.showYaml = true; renderQuickFields(); }  // the error is in the YAML
+    renderGroupForm();  // the agent may now need an id or an MCP server per domain, or no longer
     updateAgentNotices();
   };
   if (!text.trim()) { settle(null, 'help', ''); return; }
@@ -7021,17 +7578,16 @@ function jobRowHTML(j, resumable) {
       <summary class="navbtn icon-only" aria-label="More actions" title="More actions">${ICONS.more}</summary>
       <div class="menu-pop">${more}</div></details>`;
   return `
-  <tr class="${testState.selected === j.id ? 'tr-selected' : ''}">
+  <tr class="${testState.selected === j.id ? 'tr-selected' : ''}${j.group ? ' group-run' : ''}">
     <td class="nowrap jc-status">${jobStatusHTML(j)}</td>
-    <td class="jc-agent" title="${esc(j.module || '')}"><b>${esc(j.agent_name)}</b>${
+    <td class="jc-agent" title="${esc(j.module || '')}"><b>${j.group ? `${GROUP_DOMAIN_LABELS[j.group.domain]} <span class="nowrap">· ${sweepLabel(j.group)}</span>` : esc(j.agent_name)}</b>${
       j.agent_system_name ? `<div class="subscore" title="agent_system_id ${esc(j.agent_system_id)}">${esc(j.agent_system_name)}</div>` : ''}${
-      j.owner || j.resume_of || j.cmd?.includes('--resume') || j.batch ? `<div class="subscore">${[j.owner && `by ${esc(j.owner)}`, (j.resume_of || j.cmd?.includes('--resume')) && 'resume',
-        j.batch && `<span title="${L('一次启动的三个 Cedarway 测试之一', 'One of three Cedarway tests started together')} (batch ${esc(j.batch.id)})">Cedarway ×3 · ${j.batch.n}/${j.batch.of}</span>`].filter(Boolean).join(' · ')}</div>` : ''}${
+      j.owner || j.resume_of || j.cmd?.includes('--resume') ? `<div class="subscore">${[j.owner && `by ${esc(j.owner)}`, (j.resume_of || j.cmd?.includes('--resume')) && 'resume'].filter(Boolean).join(' · ')}</div>` : ''}${
       j.scheduled_for ? `<div class="subscore" title="Scheduled for ${esc(fmtLocal(j.scheduled_for))} (${esc(BROWSER_TZ)})">scheduled · ${esc(j.schedule_name)}</div>` : ''}</td>
-    <td class="jc-split">${wbrUnderscores(j.domain)} / ${esc(j.split)}<div class="subscore"${ids.length ? ` title="${esc(ids.join(', '))}"` : ''}>${[
-      esc(j.source) + (j.project_name && j.project_name !== 'talk-bench' ? ` · ${esc(j.project_name)}` : ''),
+    <td class="jc-split">${j.group ? '' : `${wbrUnderscores(j.domain)} / ${esc(j.split)}`}<div class="subscore"${ids.length ? ` title="${esc(ids.join(', '))}"` : ''}>${[
+      !j.group && esc(j.source) + (j.project_name && j.project_name !== 'talk-bench' ? ` · ${esc(j.project_name)}` : ''),
       j.attack_dataset && `${attackDatasets().find(d => d.id === j.attack_dataset)?.attack === false ? 'tasks' : 'attack'} · ${esc(j.attack_dataset)}`,
-      j.process_audit && 'process audit',
+      j.process_audit && !j.group && 'process audit',
       j.user_simulator === 'tau2' && 'τ² user',
       j.speech_complexity && `complexity ${esc(j.speech_complexity)}`,
       ids.length && `${ids.length} id${ids.length === 1 ? '' : 's'}`,
@@ -7044,14 +7600,47 @@ function jobRowHTML(j, resumable) {
 
 // cedarway_specialty_pharmacy may break after an underscore, never mid-word
 const wbrUnderscores = v => esc(v).replace(/_/g, '_<wbr>');
-const JOBS_COLLAPSED = 3;  // newest tests listed before "Show all"
+const JOBS_COLLAPSED = 3;  // newest rows listed before "Show all"
+
+// a whole evaluation group is one row; it unfolds into its tests
+function jobGroupRowHTML({ id, jobs }, resumable) {
+  const g = jobs[0].group, n = testState.groups[id], active = n.running + n.queued, open = testState.openGroups.has(id);
+  const retry = n.failed + n.errored;
+  const label = n.running ? L('运行中', 'running') : n.queued ? L('排队', 'queued') : n.failed ? L('有失败', 'some failed') : L('已跑完', 'done');
+  const phase = n.running ? ` style="animation-delay:-${Math.round(performance.now() % 1200)}ms"` : '';
+  const counts = [n.running && `${n.running} ${L('运行', 'running')}`, n.queued && `${n.queued} ${L('排队', 'queued')}`,
+    n.failed && `<span style="color:var(--fail)">${n.failed} ${L('失败或取消', 'failed or cancelled')}</span>`,
+    n.errored && `<span style="color:var(--fail)">${n.errored} ${L('有出错会话', 'with errored sessions')}</span>`].filter(Boolean).join(' · ');
+  const first = Math.min(...jobs.map(j => j.queued_at || j.started || Infinity));
+  return `
+  <tr class="group-row">
+    <td class="nowrap jc-status"><span class="status-dot ${n.running ? 'running' : active ? '' : n.failed ? 'error' : 'done'}"${phase}></span>${label}${
+      n.first ? `<div class="subscore" title="${L('本组在队列中的位置', "The group's places in the queue")}">#${n.first}${n.last === n.first ? '' : `–#${n.last}`}</div>` : ''}</td>
+    <td class="jc-agent"><b>${esc(g.agent)}</b><div class="subscore">${L('标准评测组', 'evaluation group')}${g.scenarios ? ` · ${L('缩小组', 'trial')}` : ''}${g.owner ? ` · by ${esc(g.owner)}` : ''}</div></td>
+    <td class="jc-split">${GROUP_KEYS.filter(k => jobs.some(j => j.group.domain === k)).map(k => GROUP_DOMAIN_LABELS[k]).join(' · ')}</td>
+    <td class="nowrap jc-when"><span class="mono muted">${esc(Number.isFinite(first) ? fmtWhen(first) : '—')}</span></td>
+    <td class="nowrap jc-result"><b>${n.done}/${n.total}</b> ${L('完成', 'done')}${counts ? `<div class="subscore">${counts}</div>` : ''}</td>
+    <td class="jc-actions"><div class="job-actions">
+      ${active ? `<button class="navbtn danger" type="button" data-group-act="cancel" data-group="${esc(id)}" aria-label="${L('取消整组', 'Cancel the group')}" title="${L('取消整组：排队的移出队列，正在跑的停止', 'Cancel the group: waiting tests leave the queue, running ones stop')}">${ICONS.stop}<span class="lbl">${L('取消整组', 'Cancel all')}</span></button>` : ''}${
+      retry ? `<button class="navbtn" type="button" data-group-act="retry" data-group="${esc(id)}" aria-label="${L('重试', 'Retry')}" title="${L('只重试失败、中断、取消或有出错会话的测试', 'Run again only the tests that failed, stopped or left errored sessions')}">${ICONS.resume}<span class="lbl">${L(`重试 ${retry}`, `Retry ${retry}`)}</span></button>` : ''}
+      <button class="navbtn${open ? ' on' : ''}" type="button" data-group-fold="${esc(id)}" aria-expanded="${open}" aria-label="${L('测试', 'Tests')}" title="${open ? L('收起这一组的测试', "Hide the group's tests") : L('展开这一组的测试', "Show the group's tests")}">${ICONS.list}<span class="lbl">${L('测试', 'Tests')}</span></button>
+      <a class="navbtn" href="${groupHref(id)}" aria-label="${L('组页面', 'Group page')}" title="${L('打开评测组页面', 'Open the group page')}">${ICONS.external}<span class="lbl">${L('组页面', 'Group page')}</span></a></div></td>
+  </tr>${open ? [...jobs].sort((a, b) => sweepOrder(a.group) - sweepOrder(b.group) || (b.started || 0) - (a.started || 0)).map(j => jobRowHTML(j, resumable)).join('') : ''}`;
+}
 
 function renderJobRows() {
   const rows = document.getElementById('jobRows');
   if (!rows) return;
+  const units = [], groups = new Map();  // one row each: a single test, or a group with its tests
+  for (const j of testState.jobs) {
+    const id = j.group?.group_id;
+    if (!id) { units.push({ jobs: [j] }); continue; }
+    if (!groups.has(id)) { groups.set(id, { id, jobs: [] }); units.push(groups.get(id)); }
+    groups.get(id).jobs.push(j);
+  }
   // collapsed: the newest few, plus any older one that is still running or whose log is open
-  const collapsed = testState.jobs.filter((j, i) => i < JOBS_COLLAPSED || jobActive(j) || j.id === testState.selected);
-  const hidden = testState.jobs.length - collapsed.length;
+  const collapsed = units.filter((u, i) => i < JOBS_COLLAPSED || u.jobs.some(j => jobActive(j) || j.id === testState.selected));
+  const hidden = units.length - collapsed.length;
   // Resume sits on the newest test of each run dir, once it ended with scenarios left (errored ones count)
   const seen = new Set(), resumable = new Set();
   for (const j of testState.jobs) {
@@ -7060,25 +7649,26 @@ function renderJobRows() {
     if (!jobActive(j) && (j.status !== 'done' || j.errored)) resumable.add(j.id);
   }
   testState.openMenu = rows.querySelector('details.row-menu[open]')?.dataset.job || null;
-  rows.innerHTML = (testState.showAllJobs ? testState.jobs : collapsed).map(j => jobRowHTML(j, resumable)).join('');
+  rows.innerHTML = (testState.showAllJobs ? units : collapsed).map(u => u.id ? jobGroupRowHTML(u, resumable) : jobRowHTML(u.jobs[0], resumable)).join('');
   document.getElementById('jobsMoreWrap').hidden = !hidden;
   const more = document.getElementById('jobsMore');
   more.classList.toggle('open', testState.showAllJobs);
-  more.title = testState.showAllJobs ? 'Show fewer' : `Show all ${testState.jobs.length} tests`;
-  document.getElementById('jobsMoreLbl').textContent = testState.showAllJobs ? `Show fewer · ${testState.jobs.length} tests listed` : `Show all ${testState.jobs.length} tests`;
+  more.title = testState.showAllJobs ? 'Show fewer' : `Show all ${units.length}`;
+  document.getElementById('jobsMoreLbl').textContent = testState.showAllJobs ? `Show fewer · ${units.length} listed` : `Show all ${units.length}`;
   document.getElementById('jobsMoreWrap').classList.toggle('stuck', testState.showAllJobs);
   more.setAttribute('aria-expanded', testState.showAllJobs);
   const running = testState.jobs.filter(jobRunning).length, queued = testState.jobs.filter(j => j.status === 'queued').length;
   document.getElementById('jobsHint').textContent = running || queued
-    ? [`${running} running`, queued ? `${queued} queued` : '', testState.maxRunning ? `at most ${testState.maxRunning} at once, the rest wait their turn` : ''].filter(Boolean).join(' · ') : '';
+    ? [`${running} running`, queued ? `${queued} queued` : '', testState.maxRunning ? `at most ${testState.maxRunning} at once and ${testState.maxPerAgent} per agent, the rest wait their turn` : ''].filter(Boolean).join(' · ') : '';
   document.getElementById('jobsEmpty').hidden = !!testState.jobs.length;
 }
 
 async function refreshJobs(force) {
   const d = await getJSON('/api/test/jobs');
-  const json = JSON.stringify(d.jobs);
+  const json = JSON.stringify([d.jobs, d.groups]);
   const anyRunning = d.jobs.some(jobActive);
   testState.maxRunning = d.max_running || null;
+  testState.maxPerAgent = d.max_per_agent || 1;
   if (!force && json === testState.jobsJSON && !anyRunning) return;  // elapsed time ticks while running
   // a job that just copied its run into the archive (or wrote more of it there) changes the run list and sidebar counts
   const synced = j => j.run_path ? `${j.id}:${j.synced_at}` : '';
@@ -7090,6 +7680,7 @@ async function refreshJobs(force) {
   const ended = testState.jobs.some(o => jobActive(o) && d.jobs.some(j => j.id === o.id && !jobActive(j)));
   testState.jobsJSON = json;
   testState.jobs = d.jobs;
+  testState.groups = d.groups || {};
   renderJobRows();
   if (fromSchedule) refreshSchedules().catch(() => {});
   if (ended) refreshResumable().catch(() => {});
@@ -7130,7 +7721,7 @@ function renderLogCard(d) {
     : 'talk-bench has not created the run directory yet.';
   if (d.config_yaml != null) setText('logConfig', d.config_yaml);
   const pane = document.getElementById('logPane');
-  setText('logPane', testState.logText || (j.status === 'queued' ? `(queued${j.queue_pos ? ` · #${j.queue_pos}` : ''} — starts when a test slot frees up)` : '(no output yet)'));
+  setText('logPane', testState.logText || (j.status === 'queued' ? `(queued${j.queue_pos ? ` · #${j.queue_pos}` : ''} — starts when a test slot is free and no other test of this agent runs)` : '(no output yet)'));
   if (document.getElementById('logFollow').checked) pane.scrollTop = pane.scrollHeight;
 }
 
@@ -7183,7 +7774,7 @@ async function startTest() {
   try {
     const res = await postJSON('/api/test/jobs', payload);
     status.textContent = `${res.job.status === 'queued' ? 'queued' : 'started'} ${res.job.agent_name} on ${res.job.domain}/${res.job.split}${res.job.user_simulator === 'tau2' ? ' with the τ² user simulator' : ''}${
-      res.job.status === 'queued' ? ' — every test slot is busy, it starts when one frees up' : ''}`;
+      res.job.status === 'queued' ? ' — it starts when a test slot is free and no other test of this agent runs' : ''}`;
     await refreshJobs(true);
     selectJob(res.job.id);
   } catch (e) {
@@ -7192,26 +7783,103 @@ async function startTest() {
   setBusy(btn, false);
 }
 
-// Cedarway ×3: the agent on the stock Cedarway tasks twice and the attack set once (POST /api/test/jobs/cedarway-x3).
-// Ticked scenarios carry over only while the picker shows Cedarway; otherwise every task runs.
-async function startCedarwayX3() {
-  const status = document.getElementById('startStatus');
-  const payload = testPayload();
-  if (!payload) { status.textContent = 'The agent.yaml editor is empty.'; return; }
-  if (!payload.owner) { requireOwner(status); return; }
-  const cedarway = 'cedarway_specialty_pharmacy';
-  const onCedarway = payload.source === 'talk_bench' && payload.domain === cedarway;
-  const audit = (currentProject()?.process_audit_domains || []).includes(cedarway) && document.getElementById('sAudit')?.value === '1';
-  const btn = document.getElementById('startX3Btn');
-  setBusy(btn, true);
-  status.textContent = 'starting 3 Cedarway tests…';
+/* a standard evaluation group: the agent above on three domains, every sweep of the protocol (POST /api/test/groups) */
+const groupForm = { plan: null, on: new Set(GROUP_KEYS), ids: {}, urls: {}, tasks: {}, trial: false };
+
+// what an agent.yaml names that serves one domain only: an agent built on a platform, an MCP server
+function groupAgentNeeds() {
+  const a = testState.parsed, params = a?.params || {};
+  return {
+    id: params.backend?.params && 'agent_system_id' in params.backend.params ? 'agent_system_id' : ['agent_system_id', 'agent_id'].find(k => k in params),
+    mcp: !!a?.mcp?.server_url,
+  };
+}
+const groupTrialTasks = k => (groupForm.tasks[k] ?? groupForm.plan.domains[k].tasks[0] ?? '').split(/[\s,，、]+/).filter(Boolean);
+
+// [tests, sessions] of the group as the form stands
+function groupFormSize() {
+  const { normal_sweeps: n, attack_sweeps: a } = groupForm.plan.protocol, on = GROUP_KEYS.filter(k => groupForm.on.has(k));
+  const sessions = on.reduce((sum, k) => {
+    const d = groupForm.plan.domains[k], few = groupTrialTasks(k).length;
+    return sum + (groupForm.trial ? few * (n + a) : d.normal * n + d.attack * a);
+  }, 0);
+  return [on.length * (n + a), sessions];
+}
+
+function renderGroupForm() {
+  const box = document.getElementById('groupForm');
+  if (!box || box.hidden) return;
+  const { plan } = groupForm;
+  if (!plan) { box.innerHTML = `<p class="muted">${L('读取中…', 'loading…')}</p>`; return; }
+  const need = groupAgentNeeds(), p = plan.protocol;
+  const field = (kind, k, label, value, hint) => `<div class="field"><label for="gf-${kind}-${k}">${label}</label><input id="gf-${kind}-${k}" class="mono" data-gf="${kind}" data-domain="${k}" value="${esc(value)}" placeholder="${esc(hint)}" autocomplete="off" spellcheck="false"></div>`;
+  box.innerHTML = `
+    <h3 style="margin:0">${L('启动标准评测组', 'Start an evaluation group')}</h3>
+    <p class="muted" style="font-size:12px;margin:6px 0 0;max-width:90ch">${L(
+      `用上面的 agent.yaml，在每个选中的 domain 上跑 ${p.normal_sweeps} 次普通业务 sweep 和 ${p.attack_sweeps} 次攻击 sweep，流程审计始终开启。上面的场景设置不起作用。同一个 agent 一次只跑一个测试，其余排队。`,
+      `Runs the agent.yaml above on each ticked domain: ${p.normal_sweeps} ordinary sweeps and ${p.attack_sweeps} attack sweeps, with the process audit on. The scenario settings above do not apply. One agent runs one test at a time; the rest wait in the queue.`)}</p>
+    <div class="gf-domains">${GROUP_KEYS.map(k => {
+      const d = plan.domains[k], on = groupForm.on.has(k);
+      return `<div class="gf-domain${on ? '' : ' off'}">
+        <label class="gf-pick"><input type="checkbox" data-gf="on" data-domain="${k}"${on ? ' checked' : ''}> <b>${GROUP_DOMAIN_LABELS[k]}</b></label>
+        <div class="gm-d"><span class="mono">${esc(d.domain)}</span> · ${d.normal} ${L('条任务', 'tasks')}<br>${L('攻击', 'attack')} <span class="mono">${esc(d.attack_dataset)}</span> · ${d.attack} ${L('条', 'tasks')}</div>
+        ${on && need.id ? field('ids', k, need.id, groupForm.ids[k] || '', L('服务这个 domain 的 agent', 'the agent built for this domain')) : ''}
+        ${on && need.mcp ? field('urls', k, 'MCP server', groupForm.urls[k] || '', 'https://…') : ''}
+        ${on && groupForm.trial ? field('tasks', k, L('任务 ID（逗号分隔）', 'Task ids (comma-separated)'), groupForm.tasks[k] ?? d.tasks[0] ?? '', '') : ''}</div>`;
+    }).join('')}</div>
+    <label class="gf-pick" style="margin-top:12px;font-size:12.5px"><input type="checkbox" data-gf="trial"${groupForm.trial ? ' checked' : ''}> ${L('缩小组：每个 domain 只跑几条任务，用来验证流程，不进入组对比', 'Trial group: only a few tasks per domain, to check the setup; left out of the comparison')}</label>
+    <div class="actions-row"><button class="btn primary" type="button" id="groupStart">${ICONS.play}<span id="groupStartLbl"></span></button>
+      <button class="navbtn" type="button" id="groupFormClose">${L('收起', 'Close')}</button>
+      <span class="muted" id="groupFormStatus" style="font-size:12.5px" aria-live="polite"></span></div>`;
+  updateGroupFormSize();
+}
+
+function updateGroupFormSize() {
+  const [tests, sessions] = groupFormSize(), room = groupForm.plan.queue_room, btn = document.getElementById('groupStart');
+  document.getElementById('groupStartLbl').textContent = L(`启动 ${tests} 个测试（${sessions.toLocaleString()} 个会话）`, `Start ${tests} tests (${sessions.toLocaleString()} sessions)`);
+  btn.disabled = !tests || !sessions || tests > room;
+  document.getElementById('groupFormStatus').textContent = tests > room
+    ? L(`队列只剩 ${room} 个空位，放不下这一组`, `The queue has room for ${room} more tests, not enough for this group`)
+    : L(`队列空位 ${room} / ${groupForm.plan.max_queued}`, `room in the queue: ${room} / ${groupForm.plan.max_queued}`);
+}
+
+async function toggleGroupForm() {
+  const box = document.getElementById('groupForm');
+  box.hidden = !box.hidden;
+  if (box.hidden) return;
+  renderGroupForm();
   try {
-    const res = await postJSON('/api/test/jobs/cedarway-x3', { config_text: payload.config_text, owner: payload.owner,
-      scenario_ids: onCedarway ? payload.scenario_ids : [], process_audit: audit });
-    const queued = res.jobs.filter(j => j.status === 'queued').length;
-    status.textContent = `${res.jobs[0].agent_name}: Cedarway ×2 + Cedarway attack ×1 started${queued ? ` — ${queued} waiting for a free test slot` : ''}`;
+    groupForm.plan = await getJSON('/api/test/groups/plan');
+    renderGroupForm();
+  } catch (e) {
+    box.innerHTML = `<p style="color:var(--fail)">⚠ ${esc(e.message)}</p>`;
+  }
+}
+
+async function startGroup() {
+  const status = document.getElementById('groupFormStatus'), btn = document.getElementById('groupStart');
+  const text = document.getElementById('agentYaml').value;
+  if (!text.trim()) { status.textContent = L('agent.yaml 是空的，先在上面选一个 agent', 'The agent.yaml editor is empty: pick an agent above first'); return; }
+  const owner = requireOwner(status);
+  if (!owner) return;
+  const domains = GROUP_KEYS.filter(k => groupForm.on.has(k)), need = groupAgentNeeds(), [tests, sessions] = groupFormSize();
+  const of = by => Object.fromEntries(domains.filter(k => (by[k] || '').trim()).map(k => [k, by[k].trim()]));
+  if (!groupForm.trial && !confirm(L(
+    `为 ${testState.parsed?.name || 'agent'} 启动完整的标准评测组？\n\n${tests} 个测试，共 ${sessions.toLocaleString()} 个会话，会产生模型和语音费用，并占用队列较长时间。`,
+    `Start a full evaluation group for ${testState.parsed?.name || 'this agent'}?\n\n${tests} tests, ${sessions.toLocaleString()} sessions. This spends model and speech credits and occupies the queue for a long time.`))) return;
+  setBusy(btn, true);
+  status.textContent = L('正在检查并排队…', 'checking and queueing…');
+  try {
+    const r = await postJSON('/api/test/groups', {
+      config_text: text, domains, owner, agent_ids: need.id ? of(groupForm.ids) : {}, mcp_urls: need.mcp ? of(groupForm.urls) : {},
+      scenario_ids: groupForm.trial ? Object.fromEntries(domains.map(k => [k, groupTrialTasks(k)])) : {},
+    });
+    invalidateRuns();
+    loadRuns().then(renderSideNav).catch(() => {});
     await refreshJobs(true);
-    selectJob(res.jobs[0].id);
+    groupForm.plan.queue_room -= r.jobs.filter(j => j.status === 'queued').length;
+    updateGroupFormSize();
+    status.innerHTML = `${L(`${r.jobs.length} 个测试已排队`, `${r.jobs.length} tests queued`)} · <a href="${groupHref(r.group_id)}">${L('打开评测组页面', 'open the group page')}</a>`;
   } catch (e) {
     status.textContent = '⚠ ' + e.message;
   }
@@ -7494,10 +8162,11 @@ async function renderTest(params) {
     <div class="llm-sum" id="llmSummary" hidden aria-live="polite"></div>
     <div class="actions-row">
       <button class="btn primary" type="button" id="startTestBtn"${project ? '' : ' disabled'}>${ICONS.play}Start test</button>
-      <button class="btn" type="button" id="startX3Btn"${project ? '' : ' disabled'} title="${L('同一个 agent 同时跑三次：Cedarway 原始任务 ×2 + Cedarway 攻击集 (cedarway_fixed50) ×1，忽略上面的 Source / Task set / Domain / Split', 'Run this agent three times at once: stock Cedarway tasks ×2 + the Cedarway attack set (cedarway_fixed50) ×1; ignores Source / Task set / Domain / Split above')}">${ICONS.play}Cedarway ×3</button>
+      <button class="btn" type="button" id="groupToggle"${project ? '' : ' disabled'} title="${L('同一个 agent 在三个 domain 上按固定次数跑完普通和攻击评测', 'Run this agent on three domains, a fixed number of ordinary and attack sweeps each')}">${ICONS.layers}${L('标准评测组…', 'Evaluation group…')}</button>
       <button class="btn" type="button" id="schedToggle"${project ? '' : ' disabled'} title="Run this test on a schedule instead">${ICONS.clock}Schedule…</button>
       <span class="muted" id="startStatus" style="font-size:12.5px" aria-live="polite"></span>
     </div>
+    <div class="sched-form" id="groupForm" hidden></div>
     ${schedFormHTML()}
   </div>
   ${resumeCardHTML()}
@@ -7632,7 +8301,18 @@ async function renderTest(params) {
   document.getElementById('scenAll').addEventListener('click', () => { shownScenarios().forEach(s => testState.picked.add(s.id)); renderScenarioList(); });
   document.getElementById('scenNone').addEventListener('click', () => { testState.picked = new Set(); renderScenarioList(); });
   document.getElementById('startTestBtn').addEventListener('click', startTest);
-  document.getElementById('startX3Btn').addEventListener('click', startCedarwayX3);
+  document.getElementById('groupToggle').addEventListener('click', toggleGroupForm);
+  const groupBox = document.getElementById('groupForm');
+  groupBox.addEventListener('click', e => {
+    if (e.target.closest('#groupStart')) startGroup();
+    else if (e.target.closest('#groupFormClose')) groupBox.hidden = true;
+  });
+  groupBox.addEventListener('input', e => {
+    const { gf, domain } = e.target.dataset;
+    if (gf === 'trial') { groupForm.trial = e.target.checked; renderGroupForm(); }
+    else if (gf === 'on') { e.target.checked ? groupForm.on.add(domain) : groupForm.on.delete(domain); renderGroupForm(); }
+    else if (gf) { groupForm[gf][domain] = e.target.value; updateGroupFormSize(); }
+  });
 
   document.getElementById('schedToggle').addEventListener('click', () => document.getElementById('schedForm').hidden ? openSchedForm() : closeSchedForm());
   const schedForm = document.getElementById('schedForm');
@@ -7683,7 +8363,21 @@ async function renderTest(params) {
     const b = e.target.closest('button');
     if (!b) return;
     const ds = b.dataset;
+    if (ds.groupFold) {
+      testState.openGroups.has(ds.groupFold) ? testState.openGroups.delete(ds.groupFold) : testState.openGroups.add(ds.groupFold);
+      renderJobRows();
+      return;
+    }
     try {
+      if (ds.groupAct) {
+        const g = testState.jobs.find(j => j.group?.group_id === ds.group)?.group;
+        if (ds.groupAct === 'retry' && !requireOwner(null)) return;
+        const line = await groupAction(ds.group, ds.groupAct, g?.agent || '');
+        if (line === null) return;
+        setUpStatus(line);
+        await refreshJobs(true);
+        return;
+      }
       if (ds.jobLog) { selectJob(ds.jobLog); return; }
       if (ds.jobCancel) {
         const j = testState.jobs.find(x => x.id === ds.jobCancel), me = ownerName();
@@ -8593,6 +9287,8 @@ async function route() {
   CUR_CMP = null;
   clearInterval(testPollTimer);
   testPollTimer = null;
+  clearInterval(groupPollTimer);
+  CUR_GROUP = null;
   closeNav();
   // Keep the old page up, dimmed and unclickable, while the next one loads; only a slow load gets the
   // skeleton. Do what replacing it used to do at once: stop its audio and drop its focus.
@@ -8621,7 +9317,13 @@ async function route() {
     const onList = !h.startsWith('#/');
     document.getElementById('searchWrap').hidden = !onList;
     document.getElementById('syncBtn').hidden = !onList;
-    if (h.startsWith('#/compare')) {
+    if (h.startsWith('#/groups')) {
+      setTopTitle(L('标准评测组', 'Evaluation groups'));
+      await renderGroups();
+    } else if (h.startsWith('#/group/')) {
+      setTopTitle(L('标准评测组', 'Evaluation group'));
+      await renderGroup(h.slice('#/group/'.length));
+    } else if (h.startsWith('#/compare')) {
       setTopTitle('Compare');
       await renderCompare(params);
     } else if (h.startsWith('#/test')) {
