@@ -10,7 +10,7 @@ Target: one EC2 instance (Amazon Linux 2023 or Ubuntu 24.04, x86_64) that runs
 | viewer (FastAPI/uvicorn) + test scheduler + talk-bench tests it launches | 8377 (ALB-facing) | `talkbench-viewer.service` |
 | LLM proxy for ai-agent-system (records every call) | 8399 | `talkbench-llm-proxy@8399.service` |
 | LLM proxy for the user simulator (optional, waits out 429s) | 8398 | `talkbench-llm-proxy@8398.service` |
-| talkdesk-mcp-server, one per domain | 3030/3031… | `talkbench-mcp@<name>.service` (or started from the Provision page) |
+| talkdesk-mcp-server, one per domain | 3031 Cedarway, 3034 Harborstone, 3035 Everfield (`deploy/etc/mcp-<name>.env`) | `talkbench-mcp@<name>.service` (or started from the Provision page) |
 | ai-agent-system (Quarkus **dev** mode) | 8080 | `ai-agent-system.service` |
 | its Postgres ×2, Kafka, RustFS (docker compose) | 5432, 5433, 9092, 9001/9002 | `ai-agent-deps.service` |
 | secrets from SSM / Secrets Manager → `.env` files | — | `talkbench-secrets.service` (oneshot) |
@@ -200,6 +200,7 @@ The Settings page still edits `.env` files on the host; a key also kept in AWS i
   `virtual-agent-fulfillment-server-quarkus/.env` in `VIEWER_AI_AGENT_SYSTEM_DIR`, default the viewer checkout's
   sibling `ai-agent-system`) and offers only the ones that answer. Anyone can pick models and add a Baseten
   model; other endpoints (a local vLLM / Ollama server, ...) and removing models need an admin (the SSH tunnel).
+- **Harborstone and Everfield agents** (Talkdesk and ElevenLabs): `talk-bench-talkdesk/docs/hosted-agents-runbook.md` in ai-ds-research.
 - **MCP server:** for the local ai-agent-system a plain `http://localhost:<port>` works (the platform's SSRF guard
   does not apply to MCP URLs). For the cloud Talkdesk platforms (QA/STG) the MCP URL must be public: keep
   `--ngrok` (`NGROK_AUTHTOKEN`), or publish it through the ALB on its own host/path **without** OIDC but with
