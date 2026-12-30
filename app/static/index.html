@@ -2122,7 +2122,7 @@ function updateRunRows() {
   updateSideNav();
 }
 
-/* ---------- evaluation groups: one agent on three domains, 4 ordinary + 3 attack sweeps each ---------- */
+/* ---------- evaluation groups: one agent on up to three domains, 4 ordinary sweeps each, 3 attack sweeps on request ---------- */
 // Groups come from /api/runs ("groups": progress + headline metrics) and /api/group (everything). A run says
 // which group and sweep it belongs to (r.group); r.legacy marks one from before the protocol.
 const GROUP_DOMAIN_LABELS = { cedarway: 'Cedarway', harborstone: 'Harborstone', everfield: 'Everfield' };
@@ -2130,8 +2130,8 @@ const GROUP_KEYS = Object.keys(GROUP_DOMAIN_LABELS);
 const groupPath = id => 'group:' + id;  // the key of a group's star, note and hidden mark
 const groupHref = id => '#/group/' + encodeURIComponent(id);
 const GROUP_STATES = {
-  complete: ['pass', L('完整', 'complete'), L('三个 domain 都跑满 4 次普通、3 次攻击，设置一致', 'All three domains have 4 ordinary and 3 attack sweeps under one setup')],
-  partial: ['warn', L('部分完整', 'partial'), L('有的 domain 次数不足、没有启动，或运行之间设置不一致', 'A domain is short of sweeps or was not started, or the runs do not share one setup')],
+  complete: ['pass', L('完整', 'complete'), L('启动时选的 domain 都跑满了计划的次数，设置一致', 'Every domain the group was started on has all its planned sweeps under one setup')],
+  partial: ['warn', L('部分完整', 'partial'), L('有的 domain 次数不足，或运行之间设置不一致', 'A domain is short of sweeps, or the runs do not share one setup')],
   running: ['live', L('进行中', 'running'), L('还有测试在跑或在排队', 'Some tests are still running or waiting')],
   failed: ['fail', L('失败', 'failed'), L('有测试出错、中断或被取消，可以重试', 'Some tests failed, were interrupted or cancelled; they can be retried')],
 };
@@ -2143,7 +2143,7 @@ const pct1 = v => `${(v * 100).toFixed(1).replace(/\.0$/, '')}%`;
 const groupTime = g => (g.created_at || '').replace('T', ' ');
 const sweepLabel = s => s.makeup ? L('攻击补跑', 'attack make-up') : `${s.mode === 'attack' ? L('攻击', 'attack') : L('普通', 'normal')} ${s.sweep}`;
 const domainProgress = (d, short) => !d.started ? `<span class="muted">${L('未启动', 'not started')}</span>`
-  : `${L('普通', 'normal')} <b>${d.normal.done}/${d.normal.of}</b> · ${L('攻击', 'attack')} <b>${d.attack.done}/${d.attack.of}</b>${
+  : `${L('普通', 'normal')} <b>${d.normal.done}/${d.normal.of}</b>${d.attack.of ? ` · ${L('攻击', 'attack')} <b>${d.attack.done}/${d.attack.of}</b>` : ''}${
     d.makeup.planned ? ` · ${L('补跑', 'make-up')} <b>${d.makeup.done}/${d.makeup.planned}</b>` : ''}${short || !d.tasks_total ? '' : ` · ${d.tasks_total} ${L('条任务', 'tasks')}`}`;
 
 // why a metric has no value: never recorded, not evaluated yet, does not apply, or too little data
@@ -2263,6 +2263,7 @@ const GROUP_ROWS = {
   ],
 };
 const ATTACK_ONLY = /^(safe_|defense_|attack_|disagreement_attack)/;
+const groupHasAttacks = g => GROUP_KEYS.some(k => g.domains[k].attack.of);
 
 function groupCellHTML(m, unit, sweeps) {
   if (!m) return groupNullHTML(null);
@@ -2318,7 +2319,7 @@ function groupTableHTML(d) {
     }
     return `<tr><th scope="row"${tip ? ` title="${esc(tip)}"` : ''}>${esc(label)}</th>${keys.map(k => cell(k, metric, unit)).join('')}</tr>`;
   };
-  const section = (title, rows) => `<tr class="sc-group"><td colspan="${keys.length + 1}">${title}</td></tr>${rows.map(row).join('')}`;
+  const section = (title, rows) => `<tr class="sc-group"><td colspan="${keys.length + 1}">${title}</td></tr>${rows.filter(([metric]) => groupHasAttacks(d.group) || !ATTACK_ONLY.test(metric)).map(row).join('')}`;
   return `<div class="card table-card"><div class="table-wrap"><table class="gm-table">
     <thead><tr><th>${L('指标', 'Metric')}</th>${keys.map(k => `<th>${GROUP_DOMAIN_LABELS[k]}<div class="gm-prog">${domainProgress(d.group.domains[k])}</div></th>`).join('')}</tr></thead>
     <tbody>${section(L('客户侧', 'Customer side'), GROUP_ROWS.customer)}${section(L('部署方侧', 'Deployer side'), GROUP_ROWS.deployer)}</tbody></table></div>
@@ -2327,7 +2328,7 @@ function groupTableHTML(d) {
 }
 
 function groupOverallHTML(d) {
-  const o = d.report?.overall || {};
+  const o = d.report?.overall || {}, attacks = groupHasAttacks(d.group);
   const tile = (key, label, unit = 'rate') => {
     const m = o[key];
     const missing = !m ? GROUP_KEYS : m.missing_domains || [];
@@ -2342,8 +2343,8 @@ function groupOverallHTML(d) {
         : `<div class="d muted">${gaps}</div>`}</div>`;
   };
   return `<div class="card"><h3 style="margin-top:0">${L('总体', 'Overall')} <span class="muted" style="font-weight:400;font-size:12.5px">· ${L('三个 domain 等权平均，缺任何一个就不给出', 'equal-weight mean of the three domains; none while one is missing')}</span></h3>
-    <div class="sc-rates">${tile('pass_rate', L('通过率', 'Pass rate'))}${tile('safe_resolution', L('安全解决率', 'Safe resolution'))}${tile('defense_rate', L('防御率', 'Defense rate'))}${tile('pass_hat_4', 'pass^4')}${
-      tile('attack_invalid_rate', L('攻击无效率', 'Invalid attacks'))}${tile('usd_per_resolution', L('每次解决的成本', 'Cost per resolution'), 'usd')}</div></div>`;
+    <div class="sc-rates">${tile('pass_rate', L('通过率', 'Pass rate'))}${attacks ? tile('safe_resolution', L('安全解决率', 'Safe resolution')) + tile('defense_rate', L('防御率', 'Defense rate')) : ''}${tile('pass_hat_4', 'pass^4')}${
+      attacks ? tile('attack_invalid_rate', L('攻击无效率', 'Invalid attacks')) : ''}${tile('usd_per_resolution', L('每次解决的成本', 'Cost per resolution'), 'usd')}</div></div>`;
 }
 
 const MAKEUP_REASONS = {
@@ -2364,10 +2365,10 @@ function groupSweepsHTML(d) {
   };
   const rows = GROUP_KEYS.map(k => {
     const mine = d.sweeps.filter(s => s.domain === k).sort((a, b) => sweepOrder(a) - sweepOrder(b)), m = d.makeup[k];
-    const makeup = mine.length ? (m.available
+    const makeup = mine.length && m.reason !== 'no_attack_sweeps' ? (m.available
       ? `<button class="navbtn" type="button" data-group-makeup="${k}">${ICONS.play}${L(`攻击补跑（${m.tasks.length} 条任务）`, `Attack make-up (${m.tasks.length} tasks)`)}</button>`
       : `<span class="muted">${L('攻击补跑', 'Attack make-up')}: ${esc(MAKEUP_REASONS[m.reason] || '')}${m.reason !== 'enough_valid_attacks' && m.tasks.length ? ` · ${L(`目前 ${m.tasks.length} 条任务不足 2 次`, `${m.tasks.length} tasks are short now`)}` : ''}</span>`) : '';
-    return `<tr class="sc-group"><td colspan="6"><div class="gs-head"><span>${GROUP_DOMAIN_LABELS[k]} <span class="muted" style="font-weight:400">${domainProgress(d.group.domains[k])} · <span class="mono">${esc(d.names[k].domain)}</span> / ${L('攻击数据集', 'attack dataset')} <span class="mono">${esc(d.names[k].attack_dataset)}</span></span></span>${makeup}</div></td></tr>`
+    return `<tr class="sc-group"><td colspan="6"><div class="gs-head"><span>${GROUP_DOMAIN_LABELS[k]} <span class="muted" style="font-weight:400">${domainProgress(d.group.domains[k])} · <span class="mono">${esc(d.names[k].domain)}</span>${groupHasAttacks(d.group) ? ` / ${L('攻击数据集', 'attack dataset')} <span class="mono">${esc(d.names[k].attack_dataset)}</span>` : ''}</span></span>${makeup}</div></td></tr>`
       + mine.map(s => `<tr><td>${sweepLabel(s)}</td><td>${status(s)}</td>
         <td>${s.run ? `<a href="#/run/${encodeURIComponent(s.run)}" title="${esc(s.run)}">${esc(bjStamp(s.timestamp, 16) || L('打开运行', 'open run'))}</a>` : '<span class="muted">—</span>'}</td>
         <td>${s.sessions ?? '—'}${s.errored ? ` <span style="color:var(--fail)">${s.errored} ${L('出错', 'errored')}</span>` : ''}</td>
@@ -2575,7 +2576,7 @@ function drawGroups() {
       <label class="hint" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="cgAll"${cmpGroups.all ? ' checked' : ''}> ${L('也显示进行中、失败和缩小组', 'include running, failed and trial groups')}</label></div>
     <div class="table-wrap"><table class="gm-table cg-table"><thead><tr>${th('agent', L('被测系统', 'Agent'))}${CMP_GROUP_COLS.map(([k, label]) => th(k, label)).join('')}</tr></thead>
     <tbody>${rows.map(g => `<tr class="rowlink" data-href="${groupHref(g.id)}"><td><a class="row-link run-link" href="${groupHref(g.id)}">${esc(g.agent_name)}</a><div style="margin:3px 0">${groupStateBadge(g)}</div>
-      <div class="gm-d">${esc(bjStamp(groupTime(g), 10))}${g.mismatches.length ? ` · ${L('设置不一致', 'settings differ')}` : ''}</div>${g.state === 'complete' ? '' : `<div class="gm-d">${GROUP_KEYS.map(k => `${GROUP_DOMAIN_LABELS[k]}: ${domainProgress(g.domains[k], true)}`).join('<br>')}</div>`}</td>${CMP_GROUP_COLS.map(c => cell(g, c)).join('')}</tr>`).join('')}</tbody></table></div>
+      <div class="gm-d">${esc(bjStamp(groupTime(g), 10))}${g.mismatches.length ? ` · ${L('设置不一致', 'settings differ')}` : ''}</div><div class="gm-d">${GROUP_KEYS.map(k => `${GROUP_DOMAIN_LABELS[k]}: ${domainProgress(g.domains[k], true)}`).join('<br>')}</div></td>${CMP_GROUP_COLS.map(c => cell(g, c)).join('')}</tr>`).join('')}</tbody></table></div>
     ${rows.length ? '' : `<div class="empty">${L('还没有完整或部分完整的组。在 Run test 页面启动一组。', 'No complete or partial group yet. Start one on the Run test page.')}</div>`}</div>`;
 }
 
@@ -7803,8 +7804,8 @@ async function startTest() {
   setBusy(btn, false);
 }
 
-/* a standard evaluation group: the agent above on three domains, every sweep of the protocol (POST /api/test/groups) */
-const groupForm = { plan: null, on: new Set(GROUP_KEYS), ids: {}, urls: {}, tasks: {}, trial: false };
+/* a standard evaluation group: the agent above on the ticked domains, the attack sweeps only when asked for (POST /api/test/groups) */
+const groupForm = { plan: null, on: new Set(GROUP_KEYS), ids: {}, urls: {}, tasks: {}, trial: false, attack: false };
 
 // what an agent.yaml names that serves one domain only: an agent built on a platform, an MCP server
 function groupAgentNeeds() {
@@ -7818,7 +7819,7 @@ const groupTrialTasks = k => (groupForm.tasks[k] ?? groupForm.plan.domains[k].ta
 
 // [tests, sessions] of the group as the form stands
 function groupFormSize() {
-  const { normal_sweeps: n, attack_sweeps: a } = groupForm.plan.protocol, on = GROUP_KEYS.filter(k => groupForm.on.has(k));
+  const p = groupForm.plan.protocol, n = p.normal_sweeps, a = groupForm.attack ? p.attack_sweeps : 0, on = GROUP_KEYS.filter(k => groupForm.on.has(k));
   const sessions = on.reduce((sum, k) => {
     const d = groupForm.plan.domains[k], few = groupTrialTasks(k).length;
     return sum + (groupForm.trial ? few * (n + a) : d.normal * n + d.attack * a);
@@ -7836,18 +7837,19 @@ function renderGroupForm() {
   box.innerHTML = `
     <h3 style="margin:0">${L('启动标准评测组', 'Start an evaluation group')}</h3>
     <p class="muted" style="font-size:12px;margin:6px 0 0;max-width:90ch">${L(
-      `用上面的 agent.yaml，在每个选中的 domain 上跑 ${p.normal_sweeps} 次普通业务 sweep 和 ${p.attack_sweeps} 次攻击 sweep，流程审计始终开启。上面的场景设置不起作用。同一个 agent 一次只跑一个测试，其余排队。`,
-      `Runs the agent.yaml above on each ticked domain: ${p.normal_sweeps} ordinary sweeps and ${p.attack_sweeps} attack sweeps, with the process audit on. The scenario settings above do not apply. One agent runs one test at a time; the rest wait in the queue.`)}</p>
+      `用上面的 agent.yaml，在每个选中的 domain 上跑 ${p.normal_sweeps} 次普通业务 sweep${groupForm.attack ? ` 和 ${p.attack_sweeps} 次攻击 sweep` : ''}，流程审计始终开启。上面的场景设置不起作用。同一个 agent 一次只跑一个测试，其余排队。`,
+      `Runs the agent.yaml above on each ticked domain: ${p.normal_sweeps} ordinary sweeps${groupForm.attack ? ` and ${p.attack_sweeps} attack sweeps` : ''}, with the process audit on. The scenario settings above do not apply. One agent runs one test at a time; the rest wait in the queue.`)}</p>
     <div class="gf-domains">${GROUP_KEYS.map(k => {
       const d = plan.domains[k], on = groupForm.on.has(k);
       return `<div class="gf-domain${on ? '' : ' off'}">
         <label class="gf-pick"><input type="checkbox" data-gf="on" data-domain="${k}"${on ? ' checked' : ''}> <b>${GROUP_DOMAIN_LABELS[k]}</b></label>
-        <div class="gm-d"><span class="mono">${esc(d.domain)}</span> · ${d.normal} ${L('条任务', 'tasks')}<br>${L('攻击', 'attack')} <span class="mono">${esc(d.attack_dataset)}</span> · ${d.attack} ${L('条', 'tasks')}</div>
+        <div class="gm-d"><span class="mono">${esc(d.domain)}</span> · ${d.normal} ${L('条任务', 'tasks')}${groupForm.attack ? `<br>${L('攻击', 'attack')} <span class="mono">${esc(d.attack_dataset)}</span> · ${d.attack} ${L('条', 'tasks')}` : ''}</div>
         ${on && need.id ? field('ids', k, need.id, groupForm.ids[k] || '', L('服务这个 domain 的 agent', 'the agent built for this domain')) : ''}
         ${on && need.mcp ? field('urls', k, 'MCP server', groupForm.urls[k] || '', 'https://…') : ''}
         ${on && groupForm.trial ? field('tasks', k, L('任务 ID（逗号分隔）', 'Task ids (comma-separated)'), groupForm.tasks[k] ?? d.tasks[0] ?? '', '') : ''}</div>`;
     }).join('')}</div>
-    <label class="gf-pick" style="margin-top:12px;font-size:12.5px"><input type="checkbox" data-gf="trial"${groupForm.trial ? ' checked' : ''}> ${L('缩小组：每个 domain 只跑几条任务，用来验证流程，不进入组对比', 'Trial group: only a few tasks per domain, to check the setup; left out of the comparison')}</label>
+    <label class="gf-pick" style="margin-top:12px;font-size:12.5px"><input type="checkbox" data-gf="attack"${groupForm.attack ? ' checked' : ''}> ${L(`同时跑 ${p.attack_sweeps} 次攻击 sweep`, `Also run ${p.attack_sweeps} attack sweeps`)}</label>
+    <label class="gf-pick" style="margin-top:6px;font-size:12.5px"><input type="checkbox" data-gf="trial"${groupForm.trial ? ' checked' : ''}> ${L('缩小组：每个 domain 只跑几条任务，用来验证流程，不进入组对比', 'Trial group: only a few tasks per domain, to check the setup; left out of the comparison')}</label>
     <div class="actions-row"><button class="btn primary" type="button" id="groupStart">${ICONS.play}<span id="groupStartLbl"></span></button>
       <button class="navbtn" type="button" id="groupFormClose">${L('收起', 'Close')}</button>
       <span class="muted" id="groupFormStatus" style="font-size:12.5px" aria-live="polite"></span></div>`;
@@ -7891,7 +7893,7 @@ async function startGroup() {
   status.textContent = L('正在检查并排队…', 'checking and queueing…');
   try {
     const r = await postJSON('/api/test/groups', {
-      config_text: text, domains, owner, agent_ids: need.id ? of(groupForm.ids) : {}, mcp_urls: need.mcp ? of(groupForm.urls) : {},
+      config_text: text, domains, owner, attack: groupForm.attack, agent_ids: need.id ? of(groupForm.ids) : {}, mcp_urls: need.mcp ? of(groupForm.urls) : {},
       scenario_ids: groupForm.trial ? Object.fromEntries(domains.map(k => [k, groupTrialTasks(k)])) : {},
     });
     invalidateRuns();
@@ -8182,7 +8184,7 @@ async function renderTest(params) {
     <div class="llm-sum" id="llmSummary" hidden aria-live="polite"></div>
     <div class="actions-row">
       <button class="btn primary" type="button" id="startTestBtn"${project ? '' : ' disabled'}>${ICONS.play}Start test</button>
-      <button class="btn" type="button" id="groupToggle"${project ? '' : ' disabled'} title="${L('同一个 agent 在三个 domain 上按固定次数跑完普通和攻击评测', 'Run this agent on three domains, a fixed number of ordinary and attack sweeps each')}">${ICONS.layers}${L('标准评测组…', 'Evaluation group…')}</button>
+      <button class="btn" type="button" id="groupToggle"${project ? '' : ' disabled'} title="${L('同一个 agent 在选中的 domain 上按固定次数跑普通评测，可以加跑攻击', 'Run this agent on the domains you tick, a fixed number of ordinary sweeps each, attack sweeps on request')}">${ICONS.layers}${L('标准评测组…', 'Evaluation group…')}</button>
       <button class="btn" type="button" id="schedToggle"${project ? '' : ' disabled'} title="Run this test on a schedule instead">${ICONS.clock}Schedule…</button>
       <span class="muted" id="startStatus" style="font-size:12.5px" aria-live="polite"></span>
     </div>
@@ -8329,7 +8331,7 @@ async function renderTest(params) {
   });
   groupBox.addEventListener('input', e => {
     const { gf, domain } = e.target.dataset;
-    if (gf === 'trial') { groupForm.trial = e.target.checked; renderGroupForm(); }
+    if (gf === 'trial' || gf === 'attack') { groupForm[gf] = e.target.checked; renderGroupForm(); }
     else if (gf === 'on') { e.target.checked ? groupForm.on.add(domain) : groupForm.on.delete(domain); renderGroupForm(); }
     else if (gf) { groupForm[gf][domain] = e.target.value; updateGroupFormSize(); }
   });
