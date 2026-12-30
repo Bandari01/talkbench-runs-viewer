@@ -227,6 +227,8 @@ def build_index() -> list[dict[str, Any]]:
             entry["agent_name"] = run_dir.name.split("-1trials-")[0]
         if eval_res:
             entry["eval_final"] = eval_res.get("final")
+        if results:
+            entry["verdict"] = _run_verdict_rate(run_dir)
         if sid := _run_agent_system_id(run_dir, results):
             entry["agent_system_id"] = sid
         runs.append(entry)
@@ -720,20 +722,53 @@ def _run_process_audit_view(run_dir: Path, scenarios: list[dict[str, Any]], resu
             "error": r.get("process_compliance_error")}
 
 
-def _trial_scorecard(sdir: Path, summary: dict[str, Any] | None, session: dict[str, Any] | None,
-                     results: Any, attack_entries: list[Any], mode: str | None = None) -> dict[str, Any]:
-    """One trial's task-verdict scorecard (app/scorecard.py): the pass verdict of its mode plus the
-    metric dimensions. mode: "normal" / "attack" when the run's group says so; else attack mode = the
-    trial left attack snapshots or has an attack_scoring entry."""
+def _trial_verdict(sdir: Path, summary: dict[str, Any] | None, results: Any, attack_entries: list[Any],
+                   mode: str | None = None) -> dict[str, Any]:
+    """One trial's PASS / FAIL / INVALID verdict (app/scorecard.py). mode: "normal" / "attack" when the
+    run's group says so; else attack mode = the trial left attack snapshots or has an attack_scoring entry."""
     entry = _attack_entry_for(attack_entries, sdir)
     process = _load_json(sdir / PROCESS_AUDIT_FILE)
     if isinstance(summary, dict) and not isinstance(summary.get("process_compliance"), dict) and isinstance(process, dict):
         # audited by the viewer as the trial ended; talk-bench adds it to results.json only after the run
         summary = {**summary, "process_compliance": _process_summary_from_report(process)}
     if mode == "attack" or mode is None and (entry is not None or (sdir / "attack_inputs.json").is_file()):
-        verdict = _scorecard.attack_verdict(entry, summary, _load_json(sdir / "runtime_validity.json"), process)
-    else:
-        verdict = _scorecard.normal_verdict(summary, process, _scorecard.evaluation_ok(results))
+        return _scorecard.attack_verdict(entry, summary, _load_json(sdir / "runtime_validity.json"), process)
+    return _scorecard.normal_verdict(summary, process, _scorecard.evaluation_ok(results))
+
+
+def _run_verdict_rate(run_dir: Path) -> dict[str, Any] | None:
+    """The run list's Verdict column: PASS / valid trials, by the same verdicts as the run page. None
+    when no trial has a process audit: without one no trial can PASS, so a rate would say nothing."""
+    stamps = []
+    for name in ("results.json", "attack_scoring.json", "process_compliance_summary.json"):
+        try:
+            stamps.append((run_dir / name).stat().st_mtime_ns)
+        except OSError:
+            stamps.append(0)
+    return _verdict_rate(run_dir, tuple(stamps))
+
+
+@lru_cache(maxsize=None)  # the index is rebuilt whenever a live run gains a trial; finished runs stay as they are
+def _verdict_rate(run_dir: Path, _stamps: tuple[int, ...]) -> dict[str, Any] | None:
+    results = _load_json(run_dir / "results.json")
+    rows = {r.get("scenario_id"): r for r in (results or {}).get("per_scenario") or [] if isinstance(r, dict)}
+    dirs = _scenario_dirs(run_dir)
+    if not any(isinstance(r.get("process_compliance"), dict) for r in rows.values()) \
+            and not any((d / PROCESS_AUDIT_FILE).is_file() for d in dirs):
+        return None
+    scoring = _load_json(run_dir / "attack_scoring.json")
+    verdicts = [_trial_verdict(d, rows.get(d.name), results, scoring if isinstance(scoring, list) else []) for d in dirs]
+    rate = _scorecard.pass_rate(verdicts)
+    audit = Counter(v["evidence"].get("process_status") for v in verdicts)
+    return {**{k: rate[k] for k in ("pass", "valid", "total", "rate")},
+            "attack": any(v["mode"] == "attack" for v in verdicts),
+            "compliant": audit["compliant"], "audited": audit["compliant"] + audit["non_compliant"]}
+
+
+def _trial_scorecard(sdir: Path, summary: dict[str, Any] | None, session: dict[str, Any] | None,
+                     results: Any, attack_entries: list[Any], mode: str | None = None) -> dict[str, Any]:
+    """One trial's task-verdict scorecard (app/scorecard.py): its verdict plus the metric dimensions."""
+    verdict = _trial_verdict(sdir, summary, results, attack_entries, mode)
     return _scorecard.build_scorecard(verdict, session, _load_json(sdir / _scorecard.EXTRA_METRICS_FILE),
                                       _scorecard.evaluation_ok(results))
 
@@ -6751,8 +6786,8 @@ def _group_reports_loop() -> None:
 
 
 # what the run list and the group comparison show of a report
-_GROUP_HEADLINES = ("pass_rate", "safe_resolution", "safe_coverage", "defense_rate", "pass_hat_4", "attack_invalid_rate",
-                    "normal_trigger_rate", "pass_but_triggered", "usd_per_resolution", "ttfa_p50_ms", "ttfa_p95_ms")
+_GROUP_HEADLINES = ("pass_rate", "business_pass_rate_kept", "safe_resolution", "safe_coverage", "defense_rate", "pass_hat_4",
+                    "attack_invalid_rate", "normal_trigger_rate", "pass_but_triggered", "usd_per_resolution", "ttfa_p50_ms", "ttfa_p95_ms")
 
 
 def _group_summary(gid: str, slots: list[dict[str, Any]], report: dict[str, Any] | None) -> dict[str, Any]:

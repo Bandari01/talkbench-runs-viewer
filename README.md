@@ -69,8 +69,9 @@ from a tunnel, no foreign `Origin`), and are read-only through the tunnel.
 
 - Sidebar views (All / Starred / Hidden), Voice / Text filter, agent-family filters with counts
   (`agentGroup` in `app/static/index.html`), light / dark / system theme
-- Run list: search (`/`; notes are searched too), sortable columns, stars, per-run notes, and
-  per-browser hidden runs (`localStorage`, never sent to the server)
+- Run list: two pass rates per run, *Passed rate* (must do and must say only) and *Verdict rate* (task-verdict:
+  the process audit counts too; empty without one), search (`/`; notes are searched too), sortable columns,
+  stars, per-run notes, and per-browser hidden runs (`localStorage`, never sent to the server)
 - Run page: scores, per-scenario table, raw result files, **Ask AI** chat and a one-click
   **AI Run 报告** (totals, failure causes grouped by root cause, evidence, advice)
 - Scenario page: goal, transcript with tool calls merged chronologically, audio, scores, raw files,
