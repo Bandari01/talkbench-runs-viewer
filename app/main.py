@@ -6225,9 +6225,9 @@ def api_delete_test(job_id: str):
 
 # ---- evaluation groups ----
 #
-# The standard evaluation group plays one agent on the three protocol domains: per domain 4 ordinary
-# sweeps (--split base) and 3 attack sweeps (the domain's attack dataset), 21 tests in all, plus at most
-# one make-up attack sweep per domain, started by hand, over the tasks still short of valid attacks.
+# The standard evaluation group plays one agent on the protocol domains picked for it: per domain 4
+# ordinary sweeps (--split base) and, when asked for, 3 attack sweeps (the domain's attack dataset), plus
+# at most one make-up attack sweep per domain, started by hand, over the tasks still short of valid attacks.
 #   - Every run dir of a group carries evaluation_group.json: the group, the domain and sweep, the
 #     settings the run really used (from its run_config.json) and the agent YAML. Groups are read back
 #     from those files, so they outlive the job records.
@@ -6247,7 +6247,7 @@ GROUP_DOMAINS = {
 RUN_CONDITIONS_FILE = "run_conditions.json"
 GROUP_REPORTS_DIR = DATA_DIR / ".evaluation_groups"
 _GROUP_FIELDS = ("group_id", "protocol_version", "domain", "mode", "sweep", "of", "makeup", "agent", "owner",
-                 "created_at", "scenarios", "tasks_total")
+                 "created_at", "scenarios", "tasks_total", "attack_sweeps")
 _CONDITIONS_INTERVAL_S = 30
 _FACTS_TIMEOUT_S = 1800
 _group_report_lock = threading.Lock()  # one report computed at a time
@@ -6396,6 +6396,7 @@ class GroupBody(BaseModel):
     agent_ids: dict[str, str] = {}  # domain -> agent_id / agent_system_id of an agent hosted on a platform
     mcp_urls: dict[str, str] = {}  # domain -> mcp.server_url, for an agent that takes its tools from one
     scenario_ids: dict[str, list[str]] = {}  # a trial group: the few tasks per domain it plays; empty = all
+    attack: bool = False  # also run the attack sweeps
     owner: str = ""
 
 
@@ -6453,28 +6454,32 @@ def _group_tests(body: GroupBody, owner: str) -> list[tuple[dict[str, Any], dict
             f"an MCP server serves one domain's tools: give the address of the one for {', '.join(missing)}"))
     root = _test_project_root(agent)
     protocol = _scorecard.PROTOCOL
+    planned = {"normal": protocol["normal_sweeps"], "attack": protocol["attack_sweeps"] if body.attack else 0}
     common = {"group_id": uuid.uuid4().hex[:12], "protocol_version": protocol["version"], "makeup": False,
-              "agent": None, "owner": owner, "created_at": _now_iso()}
+              "agent": None, "owner": owner, "created_at": _now_iso(), "attack_sweeps": planned["attack"]}
     plan: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
     for key in domains:
         native, attack = GROUP_DOMAINS[key]
         text = _domain_config_text(body.config_text, agent, body.agent_ids.get(key), body.mcp_urls.get(key))
         base = [s["id"] for s in _scenario_catalog(root, "talk_bench", native, "base")]
-        attack_split, attacks = _attack_split_tasks(root, key)
+        modes = [("normal", "base", base)]
+        if body.attack:
+            modes.append(("attack", *_attack_split_tasks(root, key)))
         wanted = list(dict.fromkeys(_base_task_id(i.strip()) for i in picked.get(key, [])))
-        if missing := [w for w in wanted if w not in map(_base_task_id, base) or w not in map(_base_task_id, attacks)]:
-            raise HTTPException(status_code=400, detail=f"{key} has no such task with an attack version: {', '.join(missing[:5])}")
-        for mode, split, ids in (("normal", "base", base), ("attack", attack_split, attacks)):
+        if missing := [w for w in wanted if any(w not in map(_base_task_id, ids) for _, _, ids in modes)]:
+            raise HTTPException(status_code=400, detail=(
+                f"{key} has no such task{' with an attack version' if body.attack else ''}: {', '.join(missing[:5])}"))
+        for mode, split, ids in modes:
             t = _prepare_test(TestJobBody(
                 config_text=text, domain=native, split=split, owner=owner, process_audit=True,
                 attack_dataset=attack if mode == "attack" else None,
                 scenario_ids=[i for i in ids if _base_task_id(i) in wanted]))
             common["agent"] = t["agent"]["name"]
-            plan[key, mode] = (t, {"domain": key, "mode": mode, "of": protocol[f"{mode}_sweeps"],
+            plan[key, mode] = (t, {"domain": key, "mode": mode, "of": planned[mode],
                                    "scenarios": wanted or None, "tasks_total": len(wanted or set(map(_base_task_id, base)))})
     return [(plan[key, mode][0], {"owner": owner, "group": {**common, **plan[key, mode][1], "sweep": sweep}})
-            for sweep in range(1, max(protocol["normal_sweeps"], protocol["attack_sweeps"]) + 1)
-            for key in domains for mode in ("normal", "attack") if sweep <= protocol[f"{mode}_sweeps"]]
+            for sweep in range(1, max(planned.values()) + 1)
+            for key in domains for mode in planned if sweep <= planned[mode]]
 
 
 @app.get("/api/test/groups/plan")
@@ -6541,7 +6546,37 @@ def _groups() -> dict[str, list[dict[str, Any]]]:
         else:
             s["status"] = "failed"
         out.setdefault(gid, []).append(s)
-    return out
+    return {gid: _without_dropped_attacks(mine) for gid, mine in out.items()}
+
+
+def _without_dropped_attacks(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Groups made before attack sweeps were optional do not say whether they want them: once every one of
+    theirs was cancelled, such a group is an ordinary-only one and those sweeps no longer count or retry."""
+    attacks = [s for s in slots if s["group"]["mode"] == "attack"]
+    if any(s["group"].get("attack_sweeps") is not None for s in slots) or any(
+            s["status"] != "cancelled" and (s["job"] or s["status"] == "done") for s in attacks):
+        return slots
+    return [s for s in slots if s["group"]["mode"] != "attack"] or slots
+
+
+def _planned_sweeps(slots: list[dict[str, Any]]) -> dict[str, int]:
+    """How many sweeps of each mode the group runs per domain."""
+    protocol = _scorecard.PROTOCOL
+    attack = next((s["group"]["attack_sweeps"] for s in slots if s["group"].get("attack_sweeps") is not None), None)
+    if attack is None:
+        attack = protocol["attack_sweeps"] if any(s["group"]["mode"] == "attack" for s in slots) else 0
+    return {"normal": protocol["normal_sweeps"], "attack": attack}
+
+
+def _finished_group_state(slots: list[dict[str, Any]], report: dict[str, Any] | None) -> str:
+    """"complete" when every domain the group was started on has all the sweeps it planned, each over every
+    task, under one setup. scorecard.group_state asks for all three domains and the attack sweeps instead."""
+    if not report or report.get("setting_mismatches") or slots[0]["group"].get("scenarios"):
+        return "partial"
+    planned = _planned_sweeps(slots)
+    full = {key: d["full_sweeps"] for key, d in report["domains"].items()}
+    return "complete" if all(full.get(key, {}).get(mode, 0) >= n for key in {s["group"]["domain"] for s in slots}
+                             for mode, n in planned.items()) else "partial"
 
 
 def _group_slots(gid: str) -> list[dict[str, Any]]:
@@ -6625,7 +6660,9 @@ def _makeup_state(key: str, slots: list[dict[str, Any]], report: dict[str, Any] 
     stats = ((report or {}).get("domains") or {}).get(key) or {}
     tasks = (stats.get("details") or {}).get("makeup_tasks") or []
     used = len(mine) - len(first)
-    if used >= _scorecard.PROTOCOL["max_makeup_sweeps"]:
+    if not _planned_sweeps(slots)["attack"]:
+        reason = "no_attack_sweeps"
+    elif used >= _scorecard.PROTOCOL["max_makeup_sweeps"]:
         reason = "used"
     elif sum(s["status"] == "done" for s in first) < _scorecard.PROTOCOL["attack_sweeps"]:
         reason = "attack_sweeps_unfinished"
@@ -6646,6 +6683,7 @@ def api_makeup_group(gid: str, body: MakeupBody):
     state = _makeup_state(body.domain, slots, _group_report(gid, slots))
     if not state["available"]:
         raise HTTPException(status_code=409, detail={
+            "no_attack_sweeps": "this group runs no attack sweeps",
             "used": "this domain already had its make-up sweep",
             "attack_sweeps_unfinished": "finish this domain's attack sweeps first",
             "enough_valid_attacks": "every task of this domain already has enough valid attacks",
@@ -6791,7 +6829,7 @@ _GROUP_HEADLINES = ("pass_rate", "business_pass_rate_kept", "safe_resolution", "
 
 
 def _group_summary(gid: str, slots: list[dict[str, Any]], report: dict[str, Any] | None) -> dict[str, Any]:
-    protocol = _scorecard.PROTOCOL
+    planned = _planned_sweeps(slots)
     head, statuses = slots[0]["group"], Counter(s["status"] for s in slots)
     active = sum(statuses[k] for k in _ACTIVE)
     failed = statuses["failed"] + statuses["cancelled"]
@@ -6799,7 +6837,7 @@ def _group_summary(gid: str, slots: list[dict[str, Any]], report: dict[str, Any]
     for key in GROUP_DOMAINS:
         mine = [s for s in slots if s["group"]["domain"] == key]
         progress = {mode: {"done": sum(s["status"] == "done" for s in mine if s["group"]["mode"] == mode and not s["group"].get("makeup")),
-                           "of": protocol[f"{mode}_sweeps"]} for mode in ("normal", "attack")}
+                           "of": planned[mode]} for mode in planned}
         makeup = [s for s in mine if s["group"].get("makeup")]
         domains[key] = {"started": bool(mine), **progress, "tasks_total": mine[0]["group"].get("tasks_total") if mine else None,
                         "makeup": {"done": sum(s["status"] == "done" for s in makeup), "planned": len(makeup)}}
@@ -6811,8 +6849,8 @@ def _group_summary(gid: str, slots: list[dict[str, Any]], report: dict[str, Any]
         "id": gid, "protocol_version": head.get("protocol_version"), "agent_name": head.get("agent"), "owner": head.get("owner"),
         "created_at": head.get("created_at"), "trial": bool(head.get("scenarios")),
         "modality": next((r["modality"] for r in runs if r.get("modality")), None),
-        # running / failed describe the tests; complete / partial come from the finished runs (scorecard.group_state)
-        "state": "running" if active else "failed" if failed else (report or {}).get("state") or "partial",
+        # running / failed describe the tests; complete / partial come from the finished runs
+        "state": "running" if active else "failed" if failed else _finished_group_state(slots, report),
         "tests": {"total": len(slots), "done": statuses["done"], "running": statuses["running"] + statuses["cancelling"],
                   "queued": statuses["queued"], "failed": failed,
                   "errored_sessions": sum(_slot_errored(s) for s in slots if s["status"] == "done")},

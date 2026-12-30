@@ -218,18 +218,18 @@ saved only after it answers. The checks read the keys from ai-agent-system's qua
 ### Evaluation groups
 
 A group is the standard evaluation of one agent: on each of Cedarway, Harborstone and Everfield, 4 sweeps of
-the ordinary tasks (`base`) and 3 sweeps of the domain's attack dataset, 21 tests in all, with the process audit
-on. The numbers and rules are `PROTOCOL` in `app/scorecard.py`; a change to them raises its `version`, and
+the ordinary tasks (`base`), with the process audit on. *Also run 3 attack sweeps* adds the domain's attack
+dataset; it is off by default. The numbers and rules are `PROTOCOL` in `app/scorecard.py`; a change to them raises its `version`, and
 groups of different versions are never compared.
 
 - **Start** one with *Evaluation group…* on the Run test page. It uses the agent.yaml in the editor; an agent
   built on a platform for one domain (Talkdesk, ElevenLabs) needs its id per domain, and an MCP server its
   address per domain. A part of the domains can be ticked. The whole group is queued or, when the queue has no
   room for all of it, nothing is. *Trial group* plays a few tasks per domain, to check a setup.
-- **State**: *complete* (all three domains have 4 + 3 finished sweeps under one setup), *partial*, *running*,
+- **State**: *complete* (every domain it was started on has all its planned sweeps under one setup), *partial*, *running*,
   *failed*. The setup is the agent config, simulator, code version, time limits, speech complexity and
   `--max-concurrency` of each run; the group page lists what differs.
-- **Attack make-up**: once a domain's attack sweeps are done, its button reruns the tasks with fewer than 2 valid
+- **Attack make-up** (groups with attack sweeps): once a domain's attack sweeps are done, its button reruns the tasks with fewer than 2 valid
   attacks, once per domain.
 - **Cancel / retry**: on the group page and on the group's row in the jobs table. Retry touches only tests that
   failed, were stopped or left errored sessions (`--resume` where there is a run).
