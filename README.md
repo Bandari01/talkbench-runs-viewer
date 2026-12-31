@@ -234,7 +234,8 @@ groups of different versions are never compared.
 - **Cancel / retry**: on the group page and on the group's row in the jobs table. Retry touches only tests that
   failed, were stopped or left errored sessions (`--resume` where there is a run).
 - **Pages**: a group is one row of the run list, unfolding into its runs; `#/group/<id>` has the metrics by domain and
-  by task, `#/groups` compares groups. Runs made before groups are tagged *old protocol* and enter neither.
+  by task, `#/groups` compares groups. The customer side counts a session as passed on its business result alone
+  (*Passed*: must do and must say); the deployer side also needs a compliant process audit. Runs made before groups are tagged *old protocol* and enter neither.
 
 Each run directory carries what is needed to rebuild this without the job records: `evaluation_group.json` (group,
 domain, sweep, protocol version, settings), `run_conditions.json` (`--max-concurrency` and how many other tests ran
