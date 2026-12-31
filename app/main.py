@@ -6824,7 +6824,7 @@ def _group_reports_loop() -> None:
 
 
 # what the run list and the group comparison show of a report
-_GROUP_HEADLINES = ("pass_rate", "business_pass_rate_kept", "safe_resolution", "safe_coverage", "defense_rate", "pass_hat_4",
+_GROUP_HEADLINES = ("business_pass_rate", "business_pass_hat_4", "pass_rate", "safe_resolution", "safe_coverage", "defense_rate", "pass_hat_4",
                     "attack_invalid_rate", "normal_trigger_rate", "pass_but_triggered", "usd_per_resolution", "ttfa_p50_ms", "ttfa_p95_ms")
 
 

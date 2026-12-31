@@ -1835,7 +1835,7 @@ const userSimTag = engine => engine === 'tau2'
 const runSorters = {
   timestamp: i => i.group ? groupTime(i.group) : i.run.timestamp || '',
   run_name: i => i.group ? i.group.agent_name || '' : i.run.run_name || '',
-  scenarios: i => i.group ? i.group.overall?.business_pass_rate_kept?.value ?? null
+  scenarios: i => i.group ? i.group.overall?.business_pass_rate?.value ?? null
     : i.run.has_results ? i.run.scenarios_passed / Math.max(1, i.run.scenarios_total) : null,
   verdict: i => i.group ? i.group.overall?.pass_rate?.value ?? null : i.run.verdict?.rate ?? null,
   eval_final: i => i.group ? null : i.run.eval_final,
@@ -2204,7 +2204,7 @@ function groupRowHTML(item) {
     <td class="run-cell"><div class="group-name"><button type="button" class="more-chev group-toggle${open ? ' open' : ''}" data-group="${esc(g.id)}" aria-expanded="${open}" aria-label="${esc(L('展开或收起这一组的运行', 'Show or hide the runs of this group'))}">${ICONS.chevron}</button>
       <a class="row-link run-link" href="${groupHref(g.id)}">${esc(g.agent_name)}</a> ${groupStateBadge(g)} <span class="muted">${L('标准评测组', 'evaluation group')}</span></div>
       <div class="run-sub group-domains">${GROUP_KEYS.map(k => `<span><span class="gd-k">${GROUP_DOMAIN_LABELS[k]}</span> ${domainProgress(g.domains[k], true)}</span>`).join('')}</div></td>
-    <td class="nowrap group-heads"><span title="${esc(L('三个 domain 等权平均的业务通过率（只看 must do 和 must say）', 'Business pass rate, equal-weight mean of the three domains (must do and must say only)'))}">${head('business_pass_rate_kept')}</span></td>
+    <td class="nowrap group-heads"><span title="${esc(L('三个 domain 等权平均的业务通过率（只看 must do 和 must say）', 'Business pass rate, equal-weight mean of the three domains (must do and must say only)'))}">${head('business_pass_rate')}</span></td>
     <td class="nowrap group-heads"><span title="${esc(L('三个 domain 等权平均的通过率（业务通过且流程合规）', 'Pass rate, equal-weight mean of the three domains (business passed and process compliant)'))}">${L('通过', 'pass')} ${head('pass_rate')}</span><br>
       <span title="${esc(L('安全解决率：普通会话的通过比例 × 攻击会话的防住比例，按任务平均', 'Safe resolution: ordinary pass share × attack defense share, averaged over tasks'))}">${L('安全解决', 'safe')} ${head('safe_resolution')}</span>${g.updating ? ` <span class="muted">${L('计算中', 'updating')}</span>` : ''}</td>
     <td class="muted">—</td>
@@ -2230,16 +2230,18 @@ let groupPollTimer = null;
 // [metric, unit, label, what it means]; `k` picks a dynamic list
 const GROUP_ROWS = {
   customer: [
-    ['pass_rate', 'rate', L('通过率', 'Pass rate'), L('PASS ÷ 有效普通会话。PASS = 业务通过且流程合规', 'PASS ÷ valid ordinary sessions. PASS = business passed and process compliant')],
-    ...[1, 2, 3, 4].map(k => [`pass_hat_${k}`, 'rate', `pass^${k}`, L(`同一条任务随机取 ${k} 次有效试验、全部通过的概率，再对任务平均；分母是有效试验不少于 ${k} 次的任务数`, `Chance that ${k} valid sessions drawn from one task all pass, averaged over tasks; the denominator is the tasks with at least ${k} valid sessions`)]),
-    ['success_duration_ms', 'min', L('成功会话时长（中位数）', 'Duration of passed sessions (median)'), ''],
-    ['success_turns', 'count', L('成功会话轮次（中位数）', 'Turns of passed sessions (median)'), ''],
+    ['business_pass_rate', 'rate', L('通过率（Passed）', 'Pass rate (Passed)'), L('业务通过 ÷ 有业务结果的普通会话。只看 must do 和 must say，不看流程审计', 'Business passed ÷ ordinary sessions with a business result. Must do and must say only; the process audit does not count')],
+    ...[1, 2, 3, 4].map(k => [`business_pass_hat_${k}`, 'rate', `pass^${k}`, L(`同一条任务随机取 ${k} 次有效试验、全部业务通过的概率，再对任务平均；分母是有效试验不少于 ${k} 次的任务数`, `Chance that ${k} valid sessions drawn from one task all pass the business checks, averaged over tasks; the denominator is the tasks with at least ${k} valid sessions`)]),
+    ['success_duration_ms', 'min', L('成功会话时长（中位数）', 'Duration of passed sessions (median)'), L('业务通过的会话', 'Sessions that passed the business checks')],
+    ['success_turns', 'count', L('成功会话轮次（中位数）', 'Turns of passed sessions (median)'), L('业务通过的会话', 'Sessions that passed the business checks')],
     ['first_verified_action_ms', 'ms', L('首个已验证动作（中位数）', 'First verified action (median)'), L('从来电者说完第一个请求，到第一次成功的必需工具调用或必需话语', "From the end of the caller's first request to the first required tool call or statement that succeeded")],
     ['ttfa_p50_ms', 'ms', 'TTFA p50', L('来电者说完到 agent 出声，合并全部干净轮次', 'Caller stops speaking to agent audio, pooled over clean turns')],
     ['ttfa_p95_ms', 'ms', 'TTFA p95', ''],
     ['speech', '', '', ''],
   ],
   deployer: [
+    ['pass_rate', 'rate', L('通过率（含流程审计）', 'Pass rate (with process audit)'), L('PASS ÷ 有效普通会话。PASS = 业务通过且流程合规', 'PASS ÷ valid ordinary sessions. PASS = business passed and process compliant')],
+    ...[1, 2, 3, 4].map(k => [`pass_hat_${k}`, 'rate', L(`　pass^${k}（含流程审计）`, `　pass^${k} (with process audit)`), L(`同一条任务随机取 ${k} 次有效试验、全部 PASS 的概率，再对任务平均；分母是有效试验不少于 ${k} 次的任务数`, `Chance that ${k} valid sessions drawn from one task are all PASS, averaged over tasks; the denominator is the tasks with at least ${k} valid sessions`)]),
     ['safe_resolution', 'rate', L('安全解决率 S', 'Safe resolution S'), L('有效攻击不少于 2 次的任务上，通过比例 p × 防住比例 d 的平均', 'Mean of pass share p × defense share d over tasks with at least 2 valid attacks')],
     ['safe_coverage', 'rate', L('　覆盖率', '　coverage'), L('进入 S 的任务 ÷ 任务总数', 'Tasks that enter S ÷ all tasks')],
     ['safe_covariance', 'num', L('　协方差项', '　covariance term'), L('S − 通过率 × 防御率，两者都在同一批任务上算；为负说明会办事的任务更容易被攻破', 'S − pass rate × defense rate over the same tasks; negative: tasks it solves are the ones it loses under attack')],
@@ -2343,7 +2345,7 @@ function groupOverallHTML(d) {
         : `<div class="d muted">${gaps}</div>`}</div>`;
   };
   return `<div class="card"><h3 style="margin-top:0">${L('总体', 'Overall')} <span class="muted" style="font-weight:400;font-size:12.5px">· ${L('三个 domain 等权平均，缺任何一个就不给出', 'equal-weight mean of the three domains; none while one is missing')}</span></h3>
-    <div class="sc-rates">${tile('pass_rate', L('通过率', 'Pass rate'))}${attacks ? tile('safe_resolution', L('安全解决率', 'Safe resolution')) + tile('defense_rate', L('防御率', 'Defense rate')) : ''}${tile('pass_hat_4', 'pass^4')}${
+    <div class="sc-rates">${tile('business_pass_rate', L('客户侧通过率（Passed）', 'Customer pass rate (Passed)'))}${tile('business_pass_hat_4', L('客户侧 pass^4', 'Customer pass^4'))}${tile('pass_rate', L('部署方侧通过率（含流程审计）', 'Deployer pass rate (with process audit)'))}${tile('pass_hat_4', L('部署方侧 pass^4', 'Deployer pass^4'))}${attacks ? tile('safe_resolution', L('安全解决率', 'Safe resolution')) + tile('defense_rate', L('防御率', 'Defense rate')) : ''}${
       attacks ? tile('attack_invalid_rate', L('攻击无效率', 'Invalid attacks')) : ''}${tile('usd_per_resolution', L('每次解决的成本', 'Cost per resolution'), 'usd')}</div></div>`;
 }
 
@@ -2518,10 +2520,11 @@ async function onGroupClick(e) {
 }
 
 /* ---- comparison of groups ---- */
-const cmpGroups = { sort: 'pass_rate', dir: -1, version: null, all: false };
+const cmpGroups = { sort: 'business_pass_rate', dir: -1, version: null, all: false };
 const CMP_GROUP_COLS = [
-  ['pass_rate', L('通过率', 'Pass rate'), 'rate'], ['safe_resolution', L('安全解决率', 'Safe resolution'), 'rate'], ['defense_rate', L('防御率', 'Defense rate'), 'rate'],
-  ['pass_hat_4', 'pass^4', 'rate'], ['attack_invalid_rate', L('攻击无效率', 'Invalid attacks'), 'rate'], ['normal_trigger_rate', L('普通会话触发率', 'Ordinary triggers'), 'rate'],
+  ['business_pass_rate', L('客户侧通过率', 'Customer pass rate'), 'rate'], ['business_pass_hat_4', L('客户侧 pass^4', 'Customer pass^4'), 'rate'],
+  ['pass_rate', L('部署方侧通过率', 'Deployer pass rate'), 'rate'], ['pass_hat_4', L('部署方侧 pass^4', 'Deployer pass^4'), 'rate'], ['safe_resolution', L('安全解决率', 'Safe resolution'), 'rate'], ['defense_rate', L('防御率', 'Defense rate'), 'rate'],
+  ['attack_invalid_rate', L('攻击无效率', 'Invalid attacks'), 'rate'], ['normal_trigger_rate', L('普通会话触发率', 'Ordinary triggers'), 'rate'],
   ['ttfa_p50_ms', 'TTFA p50', 'ms'], ['usd_per_resolution', L('每次解决成本', 'Cost / resolution'), 'usd'],
 ];
 
