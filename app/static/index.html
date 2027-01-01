@@ -2141,6 +2141,8 @@ const groupStateBadge = g => {
 };
 const pct1 = v => `${(v * 100).toFixed(1).replace(/\.0$/, '')}%`;
 const groupTime = g => (g.created_at || '').replace('T', ' ');
+// domains started at different times show as one group: what was started when ('' for a single start)
+const groupStarts = g => g.starts?.length > 1 ? g.starts.map(s => `${GROUP_KEYS.filter(k => s.domains.includes(k)).map(k => GROUP_DOMAIN_LABELS[k]).join(' + ')} ${bjStamp(groupTime(s), 16)}`).join(L('，', ', ')) : '';
 const sweepLabel = s => s.makeup ? L('攻击补跑', 'attack make-up') : `${s.mode === 'attack' ? L('攻击', 'attack') : L('普通', 'normal')} ${s.sweep}`;
 const domainProgress = (d, short) => !d.started ? `<span class="muted">${L('未启动', 'not started')}</span>`
   : `${L('普通', 'normal')} <b>${d.normal.done}/${d.normal.of}</b>${d.attack.of ? ` · ${L('攻击', 'attack')} <b>${d.attack.done}/${d.attack.of}</b>` : ''}${
@@ -2183,7 +2185,7 @@ const ciTrack = (m, tip) => m?.value == null || !m.ci95 ? ''
 const OPEN_GROUPS = new Set();
 let GROUPS = [];  // /api/runs "groups"
 
-const groupSearchText = g => [g.agent_name, g.id, g.owner, NOTES[groupPath(g.id)]].filter(Boolean).join(' ').toLowerCase();
+const groupSearchText = g => [g.agent_name, ...g.starts.map(s => s.id), g.owner, NOTES[groupPath(g.id)]].filter(Boolean).join(' ').toLowerCase();
 
 const groupOpen = item => OPEN_GROUPS.has(item.group.id) || item.forced;
 // by domain, ordinary sweeps before attack sweeps
@@ -2202,7 +2204,7 @@ function groupRowHTML(item) {
     <td class="starcell" data-path="${esc(path)}">${starIcon(path)}</td>
     <td class="mono muted nowrap">${esc(bjStamp(groupTime(g), 16) || '?')}</td>
     <td class="run-cell"><div class="group-name"><button type="button" class="more-chev group-toggle${open ? ' open' : ''}" data-group="${esc(g.id)}" aria-expanded="${open}" aria-label="${esc(L('展开或收起这一组的运行', 'Show or hide the runs of this group'))}">${ICONS.chevron}</button>
-      <a class="row-link run-link" href="${groupHref(g.id)}">${esc(g.agent_name)}</a> ${groupStateBadge(g)} <span class="muted">${L('标准评测组', 'evaluation group')}</span></div>
+      <a class="row-link run-link" href="${groupHref(g.id)}">${esc(g.agent_name)}</a> ${groupStateBadge(g)} <span class="muted"${groupStarts(g) ? ` title="${esc(L('分次启动：', 'Started separately: ') + groupStarts(g))}"` : ''}>${L('标准评测组', 'evaluation group')}</span></div>
       <div class="run-sub group-domains">${GROUP_KEYS.map(k => `<span><span class="gd-k">${GROUP_DOMAIN_LABELS[k]}</span> ${domainProgress(g.domains[k], true)}</span>`).join('')}</div></td>
     <td class="nowrap group-heads"><span title="${esc(L('三个 domain 等权平均的业务通过率（只看 must do 和 must say）', 'Business pass rate, equal-weight mean of the three domains (must do and must say only)'))}">${head('business_pass_rate')}</span></td>
     <td class="nowrap group-heads"><span title="${esc(L('三个 domain 等权平均的通过率（业务通过且流程合规）', 'Pass rate, equal-weight mean of the three domains (business passed and process compliant)'))}">${L('通过', 'pass')} ${head('pass_rate')}</span><br>
@@ -2466,7 +2468,7 @@ function groupBodyHTML(d) {
     g.state === 'running' ? `<button class="navbtn danger" type="button" id="groupCancel">${ICONS.stop}${L('取消整组', 'Cancel the group')}</button>` : '',
   ].join('');
   return `<div class="page-head"><h2><span class="starcell" id="runStar" data-path="${esc(path)}">${starIcon(path)}</span> ${esc(g.agent_name)} ${groupStateBadge(g)}</h2>
-      <div class="muted group-meta">${L('协议版本', 'protocol')} v${esc(g.protocol_version)} · ${esc(bjStamp(groupTime(g), 16))}${g.owner ? ` · by ${esc(g.owner)}` : ''}${
+      <div class="muted group-meta">${L('协议版本', 'protocol')} v${esc(g.protocol_version)} · ${esc(groupStarts(g) ? L('分次启动：', 'started separately: ') + groupStarts(g) : bjStamp(groupTime(g), 16))}${g.owner ? ` · by ${esc(g.owner)}` : ''}${
         g.queue ? ` · ${L('队列位置', 'queue position')} #${g.queue.next}${g.queue.last !== g.queue.next ? `–#${g.queue.last}` : ''}` : ''}${g.updating ? ` · ${L('正在计算新完成的运行', 'updating with newly finished runs')}` : ''}</div>
       <div class="actions-row">${actions}<span class="muted" id="groupStatus" aria-live="polite" style="font-size:12.5px"></span></div></div>
     ${groupOverallHTML(d)}${groupTableHTML(d)}${groupSweepsHTML(d)}<div id="groupTaskPart">${groupTasksHTML(d)}${groupDetailsHTML(d)}</div>`;
