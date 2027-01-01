@@ -226,6 +226,10 @@ groups of different versions are never compared.
   built on a platform for one domain (Talkdesk, ElevenLabs) needs its id per domain, and an MCP server its
   address per domain. A part of the domains can be ticked. The whole group is queued or, when the queue has no
   room for all of it, nothing is. *Trial group* plays a few tasks per domain, to check a setup.
+- **Domains started at different times** show as one group: a group joins the newest earlier one of the same agent
+  (name and setup), protocol version and planned sweeps when the two have no domain in common. Starting a domain
+  again begins a new group; trial groups never join. The run directories keep the id they were started with, and a
+  link to either id opens the joined group.
 - **State**: *complete* (every domain it was started on has all its planned sweeps under one setup), *partial*, *running*,
   *failed*. The setup is the agent config, simulator, code version, time limits, speech complexity and
   `--max-concurrency` of each run; the group page lists what differs.

@@ -280,41 +280,57 @@ def _index_signature() -> tuple:
 def api_runs():
     runs = _index()
     names = _agent_system_names({r["agent_system_id"] for r in runs if r.get("agent_system_id")})
+    groups = _groups()
+    joined = _joined_ids(groups)
     return {
-        "runs": [{**r, "agent_system_name": names[r["agent_system_id"]]} if names.get(r.get("agent_system_id")) else r
-                 for r in runs],
-        "groups": _group_summaries(),
+        "runs": [{**r, **({"agent_system_name": names[r["agent_system_id"]]} if names.get(r.get("agent_system_id")) else {}),
+                  **({"group": _in_joined_group(r["group"], joined)} if r.get("group") else {})} for r in runs],
+        "groups": _group_summaries(groups),
         "live": sorted(_live_runs()),
-        "stars": sorted(_load_stars()),
-        "notes": _load_run_notes(),
+        "stars": sorted({_joined_mark(p, joined) for p in _load_stars()}),
+        "notes": _joined_notes(_load_run_notes(), joined),
         "llm_model": LLM_MODEL,
     }
 
 
-def _check_markable(path: str) -> None:
-    """Stars and notes go on a run, or on an evaluation group as "group:<id>"."""
+def _check_markable(path: str) -> list[str]:
+    """Stars and notes go on a run, or on an evaluation group as "group:<id>". Returns the keys the mark may
+    be stored under, the one to write first: a joined group also has those of the groups it is made of."""
     if path.startswith("group:"):
-        _group_slots(path.removeprefix("group:"))
-    else:
-        _data_dir_at_depth(path, 1, "run")
+        gid, slots = _find_group(path.removeprefix("group:"))
+        return [f"group:{i}" for i in dict.fromkeys([gid, *(s["group"]["group_id"] for s in slots)])]
+    _data_dir_at_depth(path, 1, "run")
+    return [path]
+
+
+def _joined_mark(path: str, joined: dict[str, str]) -> str:
+    gid = path.removeprefix("group:")
+    return f"group:{joined.get(gid, gid)}" if path.startswith("group:") else path
+
+
+def _joined_notes(notes: dict[str, str], joined: dict[str, str]) -> dict[str, str]:
+    """The notes by the keys the page uses; those of groups that were joined follow each other."""
+    out: dict[str, str] = {}
+    for path, note in notes.items():
+        key = _joined_mark(path, joined)
+        out[key] = f"{out[key]}\n{note}" if key in out else note
+    return out
 
 
 @app.post("/api/star")
 def api_star(path: str = Form(...), starred: bool = Form(...)):
-    _check_markable(path)
+    keys = _check_markable(path)
     with _stars_lock:
-        stars = _load_stars()
+        stars = _load_stars() - set(keys)
         if starred:
-            stars.add(path)
-        else:
-            stars.discard(path)
+            stars.add(keys[0])
         _write_json(STARS_FILE, sorted(stars))
     return {"path": path, "starred": starred}
 
 
 @app.post("/api/note")
 def api_note(path: str = Form(...), note: str = Form("")):
-    _check_markable(path)
+    keys = _check_markable(path)
     note = note.strip()
     if len(note) > MAX_RUN_NOTE_LENGTH:
         raise HTTPException(
@@ -322,11 +338,9 @@ def api_note(path: str = Form(...), note: str = Form("")):
             detail=f"note must be at most {MAX_RUN_NOTE_LENGTH} characters",
         )
     with _run_notes_lock:
-        notes = _load_run_notes()
+        notes = {k: v for k, v in _load_run_notes().items() if k not in keys}
         if note:
-            notes[path] = note
-        else:
-            notes.pop(path, None)
+            notes[keys[0]] = note
         _write_json(RUN_NOTES_FILE, dict(sorted(notes.items())), indent=2)
     return {"path": path, "note": note}
 
@@ -5633,19 +5647,22 @@ def _owner(name: str | None) -> str:
 def api_test_jobs():
     jobs = sorted(list(_jobs.values()), key=lambda j: j.get("started") or 0, reverse=True)
     pos = {j["id"]: i + 1 for i, j in enumerate(_queued_tests())}
+    groups = _groups()
+    joined = _joined_ids(groups)
     return {
         # every active test, then the newest finished ones
-        "jobs": [dict(_public_job(j), **({"queue_pos": pos[j["id"]]} if j["id"] in pos else {}))
+        "jobs": [dict(_public_job(j), **({"queue_pos": pos[j["id"]]} if j["id"] in pos else {}),
+                      **({"group": _in_joined_group(j["group"], joined)} if j.get("group") else {}))
                  for i, j in enumerate(jobs) if i < 200 or j["status"] in _ACTIVE],
-        "groups": _job_group_counts(pos),
+        "groups": _job_group_counts(pos, groups),
         "max_running": MAX_RUNNING_TESTS, "max_per_agent": MAX_RUNNING_PER_AGENT, "max_queued": MAX_QUEUED_TESTS,
     }
 
 
-def _job_group_counts(pos: dict[str, int]) -> dict[str, dict[str, Any]]:
+def _job_group_counts(pos: dict[str, int], groups: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, Any]]:
     """For the groups with tests in the list: where their sweeps stand and their places in the queue."""
     out = {}
-    for gid, slots in _groups().items():
+    for gid, slots in groups.items():
         if not any(s["job"] for s in slots):
             continue
         n = Counter(s["status"] for s in slots)
@@ -6236,6 +6253,9 @@ def api_delete_test(job_id: str):
 #   - The metrics are app/scorecard.py's (group_report), computed from finished runs only and cached in
 #     <data dir>/.evaluation_groups/. What a session's raw files hold beyond that (usage, detector replay,
 #     first verified action) is written once per run by the checkout's own `task-verdict facts`.
+#   - One agent's domains may be started at different times: groups of the same agent and setup without a
+#     domain in common are read as one (_join_groups). Nothing on disk changes: a marker keeps the id its run
+#     was started with.
 # A run without the marker belongs to no group and never enters a group's numbers.
 
 # protocol domain -> (talk-bench domain, attack dataset: talk-bench samples/<name>.project.yaml)
@@ -6267,7 +6287,11 @@ def _run_group(run_dir: Path) -> dict[str, Any] | None:
     marker = _load_json(run_dir / _scorecard.GROUP_MARKER_FILE)
     if not isinstance(marker, dict) or not marker.get("group_id") or marker.get("domain") not in GROUP_DOMAINS:
         return None
-    return {k: marker.get(k) for k in _GROUP_FIELDS}
+    try:
+        agent = _parse_config_text(marker.get("agent_yaml") or "")[0]
+    except HTTPException:
+        agent = None
+    return {**{k: marker.get(k) for k in _GROUP_FIELDS}, "agent_key": _agent_key(agent)}
 
 
 def _code_version(root: Path) -> dict[str, str | None]:
@@ -6519,7 +6543,7 @@ def _index() -> list[dict[str, Any]]:
 def _groups() -> dict[str, list[dict[str, Any]]]:
     """group id -> its sweeps (one slot per domain, mode and sweep), read from the runs' markers and
     the job records: {domain, mode, sweep, makeup, status, run, job}. A slot's run may be missing (not
-    started yet) and so may its job (record removed)."""
+    started yet) and so may its job (record removed). Groups that complete each other are one (_join_groups)."""
     slots: dict[tuple, dict[str, Any]] = {}
 
     def slot(g: dict[str, Any]) -> dict[str, Any]:
@@ -6546,7 +6570,40 @@ def _groups() -> dict[str, list[dict[str, Any]]]:
         else:
             s["status"] = "failed"
         out.setdefault(gid, []).append(s)
-    return {gid: _without_dropped_attacks(mine) for gid, mine in out.items()}
+    return _join_groups({gid: _without_dropped_attacks(mine) for gid, mine in out.items()})
+
+
+def _join_groups(groups: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Read the groups that play one agent on different domains as one group, under the id of the oldest.
+
+    A group joins the newest one before it of the same agent (name and setup), protocol version and planned
+    sweeps, if the two have no domain in common: starting a domain again begins a new group. Trial groups and
+    groups with nothing finished or under way stay on their own. Settings that differ between the runs (the
+    code version, say) show as they do within a single start: the group is partial and its page lists them."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    newest: dict[tuple, str] = {}
+    for gid, slots in sorted(groups.items(), key=lambda kv: (kv[1][0]["group"].get("created_at") or "", kv[0])):
+        head = slots[0]["group"]
+        agent = next((k for s in slots for k in ((s["run"] or {}).get("group", {}).get("agent_key"),
+                                                 (s["job"] or {}).get("agent_key")) if k), None)
+        if agent and not head.get("scenarios") and any(s["status"] not in ("failed", "cancelled") for s in slots):
+            key = (head.get("agent"), agent, head.get("protocol_version"), *_planned_sweeps(slots).values())
+            first = newest.get(key)
+            if first and not {s["group"]["domain"] for s in slots} & {s["group"]["domain"] for s in out[first]}:
+                out[first] = [*out[first], *slots]
+                continue
+            newest[key] = gid
+        out[gid] = slots
+    return out
+
+
+def _joined_ids(groups: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
+    """The id a group was started with -> the id it is shown under."""
+    return {s["group"]["group_id"]: gid for gid, slots in groups.items() for s in slots}
+
+
+def _in_joined_group(group: dict[str, Any], joined: dict[str, str]) -> dict[str, Any]:
+    return {**group, "group_id": joined.get(group["group_id"], group["group_id"])}
 
 
 def _without_dropped_attacks(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -6579,11 +6636,13 @@ def _finished_group_state(slots: list[dict[str, Any]], report: dict[str, Any] | 
                              for mode, n in planned.items()) else "partial"
 
 
-def _group_slots(gid: str) -> list[dict[str, Any]]:
-    slots = _groups().get(gid)
-    if not slots:
+def _find_group(gid: str) -> tuple[str, list[dict[str, Any]]]:
+    """(the id it is shown under, its sweeps), also for the id of a group that was joined to another."""
+    groups = _groups()
+    gid = _joined_ids(groups).get(gid, gid)
+    if gid not in groups:
         raise HTTPException(status_code=404, detail="no such evaluation group")
-    return slots
+    return gid, groups[gid]
 
 
 def _slot_errored(s: dict[str, Any]) -> int:
@@ -6597,7 +6656,7 @@ def _needs_retry(s: dict[str, Any]) -> bool:
 @app.post("/api/test/groups/{gid}/cancel")
 def api_cancel_group(gid: str):
     """Take every waiting test of the group out of the queue and stop the running ones."""
-    jobs = [s["job"] for s in _group_slots(gid) if s["status"] in ("queued", "running")]
+    jobs = [s["job"] for s in _find_group(gid)[1] if s["status"] in ("queued", "running")]
     for job in sorted(jobs, key=lambda j: j["status"] != "queued"):  # waiting ones first, or one takes the freed slot
         try:
             _cancel_job(job)
@@ -6611,7 +6670,7 @@ def api_retry_group(gid: str, body: OwnerBody):
     """Run again only what failed, was stopped or left errored sessions: --resume for a sweep that left a
     run (its finished sessions stay), the test as it was for one that never got that far."""
     owner = _owner(body.owner)
-    todo = [s for s in _group_slots(gid) if _needs_retry(s)]
+    todo = [s for s in _find_group(gid)[1] if _needs_retry(s)]
     if not todo:
         raise HTTPException(status_code=409, detail="nothing in this group failed or was stopped")
     _check_queue_room(len(todo))
@@ -6679,7 +6738,7 @@ def api_makeup_group(gid: str, body: MakeupBody):
     owner = _owner(body.owner)
     if body.domain not in GROUP_DOMAINS:
         raise HTTPException(status_code=400, detail=f"unknown domain: {body.domain}")
-    slots = _group_slots(gid)
+    gid, slots = _find_group(gid)
     state = _makeup_state(body.domain, slots, _group_report(gid, slots))
     if not state["available"]:
         raise HTTPException(status_code=409, detail={
@@ -6785,7 +6844,7 @@ def _group_report(gid: str, slots: list[dict[str, Any]]) -> dict[str, Any] | Non
             marker = _load_json(DATA_DIR / run / _scorecard.GROUP_MARKER_FILE)
             markers.append(marker)
             by_domain.setdefault(marker["domain"], []).extend(_group_run_sessions(run, marker, prices))
-        report = _scorecard.group_report(markers, by_domain)
+        report = _scorecard.group_report([{**m, "group_id": gid} for m in markers], by_domain)
         for key, stats in report["domains"].items():
             try:  # tasks with no attack session at all count as short too
                 expected = markers[0].get("scenarios") and next(
@@ -6844,10 +6903,16 @@ def _group_summary(gid: str, slots: list[dict[str, Any]], report: dict[str, Any]
     waiting = {j["id"]: i + 1 for i, j in enumerate(_queued_tests())}
     positions = [waiting[s["job"]["id"]] for s in slots if s["job"] and s["job"]["id"] in waiting]
     runs = [s["run"] for s in slots if s["run"]]
+    starts: dict[str, dict[str, Any]] = {}  # one per start; several when groups were joined
+    for g in (s["group"] for s in slots):
+        start = starts.setdefault(g["group_id"], {"id": g["group_id"], "created_at": g.get("created_at"), "domains": []})
+        if g["domain"] not in start["domains"]:
+            start["domains"].append(g["domain"])
     metrics = lambda table: {k: table[k] for k in _GROUP_HEADLINES if k in table}  # noqa: E731
     return {
         "id": gid, "protocol_version": head.get("protocol_version"), "agent_name": head.get("agent"), "owner": head.get("owner"),
-        "created_at": head.get("created_at"), "trial": bool(head.get("scenarios")),
+        "created_at": max((s["created_at"] or "" for s in starts.values()), default=None), "starts": list(starts.values()),
+        "trial": bool(head.get("scenarios")),
         "modality": next((r["modality"] for r in runs if r.get("modality")), None),
         # running / failed describe the tests; complete / partial come from the finished runs
         "state": "running" if active else "failed" if failed else _finished_group_state(slots, report),
@@ -6863,10 +6928,10 @@ def _group_summary(gid: str, slots: list[dict[str, Any]], report: dict[str, Any]
     }
 
 
-def _group_summaries() -> list[dict[str, Any]]:
+def _group_summaries(groups: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """Every group with the numbers last computed for it."""
     out = []
-    for gid, slots in _groups().items():
+    for gid, slots in groups.items():
         saved = _saved_group_report(gid) if _scored_runs(slots) else None
         out.append(_group_summary(gid, slots, saved[1] if saved else None))
     return sorted(out, key=lambda g: g["created_at"] or "", reverse=True)
@@ -6874,7 +6939,7 @@ def _group_summaries() -> list[dict[str, Any]]:
 
 @app.get("/api/groups")
 def api_groups():
-    return {"groups": _group_summaries(), "protocol": _scorecard.PROTOCOL}
+    return {"groups": _group_summaries(_groups()), "protocol": _scorecard.PROTOCOL}
 
 
 def _quiet_minutes(job: dict[str, Any]) -> int | None:
@@ -6887,7 +6952,7 @@ def _quiet_minutes(job: dict[str, Any]) -> int | None:
 
 @app.get("/api/group")
 def api_group(id: str = Query(...)):
-    slots = _group_slots(id)
+    id, slots = _find_group(id)
     report = _group_report(id, slots)
     waiting = {j["id"]: i + 1 for i, j in enumerate(_queued_tests())}
     rows = []
